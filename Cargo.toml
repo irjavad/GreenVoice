@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/tinyasr",
     "crates/gv-core",
+    "crates/gv-android",
     "desktop/src-tauri",
 ]
 

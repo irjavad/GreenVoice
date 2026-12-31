@@ -20,3 +20,12 @@ config.json
 Thumbs.db
 desktop/src-tauri/resources/models/*
 desktop/src-tauri/resources/bin/*
+
+# Android build artifacts & bundled models
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/models/*
+android/*.keystore
+android/local.properties

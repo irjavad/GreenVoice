@@ -1,4 +1,4 @@
-name: Release Green Voice All-in-One (Windows & macOS)
+name: Release Green Voice All-in-One (Windows, macOS & Android)
 
 on:
   push:
@@ -119,7 +119,7 @@ jobs:
         working-directory: desktop
         run: npx tauri icon ../assets/logo.png
 
-      - name: Build and Publish All-in-One Release
+      - name: Build and Publish Desktop All-in-One Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -128,11 +128,13 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Green Voice v__VERSION__ (All-in-One Offline)'
           releaseBody: |
-            **100% Offline & Ready Out-of-the-Box** — includes all 7 models (`fa`, `en-fa`, `en`, `Silero VAD`, `TinyPar`, `TinyLID`, `3D-Speaker CAM++`) and built-in media decoder (`Symphonia` + bundled `FFmpeg`).
+            **100% Offline & Ready Out-of-the-Box** — includes all 7 models (`fa`, `en-fa`, `en`, `Silero VAD`, `TinyPar`, `TinyLID`, `3D-Speaker CAM++`) and built-in media decoders across Windows, macOS, and Android.
 
             - **Windows (`x64-setup.exe`)**: Full live studio, WASAPI system audio, system-wide dictation, customizable hotkey, 60fps draggable pill HUD, System Tray.
             - **macOS (`aarch64.dmg` / `x64.dmg`)**: Full live studio, native ScreenCaptureKit system audio (macOS 13+), global hotkey, draggable floating pill HUD, Menu Bar tray.
+            - **Android (`GreenVoice-v__VERSION__-Android-arm64.apk`)**: Full offline live studio, audio/video file & Telegram Share transcription (native MediaCodec + Symphonia), CAM++ speaker diarization, and Floating Bubble + Notification quick dictation (no keyboard replacement needed).
             - Created by Javad · Telegram: https://t.me/GreenTunnel
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+

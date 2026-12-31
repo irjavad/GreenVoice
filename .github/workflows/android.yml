@@ -1,0 +1,124 @@
+name: Build Android APK (All-in-One Offline)
+
+on:
+  push:
+    tags:
+      - 'android-*'
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Target GitHub Release tag (e.g. v4.1.2)'
+        required: true
+        default: 'v4.1.2'
+
+jobs:
+  publish-android:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Install Rust Android target (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: android-arm64
+
+      - name: Build gv-android native library (.so)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            export ANDROID_NDK_HOME=$(ls -d "${ANDROID_HOME}/ndk/"* | sort -V | tail -n 1)
+          fi
+          echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          mkdir -p android/app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -p 26 -o android/app/src/main/jniLibs build --release -p gv-android
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Download & Bundle All 7 Offline Models into APK Assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          MDIR="android/app/src/main/assets/models"
+          mkdir -p "$MDIR"
+          dl_gz() {
+            echo "Downloading $1..."
+            curl -sSL --retry 3 --fail "$2" -o "$MDIR/$1.gz"
+            gunzip -f "$MDIR/$1.gz"
+          }
+          dl_gz "silero_vad.onnx" "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz"
+          dl_gz "tinypar.tpar"    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinypar.tpar.gz"
+          dl_gz "tinylid.bin"     "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinylid.bin.gz"
+          dl_gz "fa.tzf"          "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/fa.tzf.gz"
+          dl_gz "en-fa.tzf"       "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-fa.tzf.gz"
+          dl_gz "en-ru-uk.tzf"    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-ru-uk.tzf.gz"
+          echo "Downloading campplus.onnx..."
+          curl -sSL --retry 3 --fail \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx" \
+            -o "$MDIR/campplus.onnx"
+          ls -lh "$MDIR"
+
+      - name: Prepare Signing Keystore & Build Signed Release APK
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f release.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -alias greenvoice \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass greenvoice2026 -keypass greenvoice2026 \
+              -dname "CN=Green Voice, OU=GreenTunnel, O=Javad, C=IR"
+          fi
+          gradle assembleRelease --no-daemon
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TARGET_TAG="${{ inputs.release_tag }}"
+          else
+            TARGET_TAG="${GITHUB_REF_NAME#android-}"
+          fi
+          cp app/build/outputs/apk/release/app-release.apk "GreenVoice-${TARGET_TAG}-Android-arm64.apk"
+          ls -lh "GreenVoice-${TARGET_TAG}-Android-arm64.apk"
+
+      - name: Upload Android APK to Target GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TARGET_TAG="${{ inputs.release_tag }}"
+          else
+            TARGET_TAG="${GITHUB_REF_NAME#android-}"
+          fi
+          APK="android/GreenVoice-${TARGET_TAG}-Android-arm64.apk"
+          if ! gh release view "$TARGET_TAG" >/dev/null 2>&1; then
+            gh release create "$TARGET_TAG" \
+              --title "Green Voice ${TARGET_TAG} (All-in-One Offline)" \
+              --notes "All-in-One Offline release for Windows, macOS, and Android. Created by Javad · https://t.me/GreenTunnel" || true
+          fi
+          gh release upload "$TARGET_TAG" "$APK" --clobber
