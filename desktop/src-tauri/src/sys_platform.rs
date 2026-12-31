@@ -25,6 +25,7 @@ pub struct HudMeta {
     pub position: String,
     pub custom_xy: Option<(i32, i32)>,
     pub dark: bool,
+    pub scheme: String,
     pub ready_lang: String,
 }
 
@@ -46,6 +47,10 @@ pub fn update_hud_live(live: HudLiveState) {
     }
 }
 
+pub fn get_hud_live() -> HudLiveState {
+    hud_live_lock().lock().map(|g| g.clone()).unwrap_or_default()
+}
+
 pub fn silent_cmd(prog: &str) -> Command {
     let mut c = Command::new(prog);
     #[cfg(windows)]
@@ -58,7 +63,7 @@ mod win_ffi {
     use super::{drag_save_lock, HudLiveState, HudMeta, PENDING_BTN_CLICK};
     use std::ffi::c_void;
     use std::mem::size_of;
-    use std::ptr::{null, null_mut};
+    use std::ptr::{copy_nonoverlapping, null, null_mut};
     use std::sync::atomic::Ordering;
     use std::sync::{Mutex, OnceLock};
     use std::thread;
@@ -104,6 +109,10 @@ mod win_ffi {
     const INPUT_KEYBOARD: u32 = 1;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     const KEYEVENTF_UNICODE: u32 = 0x0004;
+    const VK_CONTROL: u16 = 0x11;
+    const VK_V: u16 = 0x56;
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
 
     pub const HUD_W: i32 = 270;
     pub const HUD_H: i32 = 54;
@@ -261,6 +270,10 @@ mod win_ffi {
         pub fn TranslateMessage(msg: *const Msg) -> i32;
         pub fn DispatchMessageW(msg: *const Msg) -> isize;
         fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+        fn OpenClipboard(hwnd: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
         fn RegisterClassExW(wc: *const WndClassExW) -> u16;
         fn CreateWindowExW(
             ex_style: u32, class_name: *const u16, window_name: *const u16, style: u32,
@@ -309,10 +322,30 @@ mod win_ffi {
     unsafe extern "system" {
         fn Beep(freq: u32, dur: u32) -> i32;
         fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
+        fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+        fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
     }
 
     fn rgb_u32(r: u8, g: u8, b: u8) -> u32 {
         (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+    }
+
+    fn hex_to_rgb_f32(hex: &str) -> [f32; 3] {
+        let h = hex.trim_start_matches('#');
+        if h.len() == 6 {
+            let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(34);
+            let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(197);
+            let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(94);
+            return [r as f32, g as f32, b as f32];
+        }
+        [34.0, 197.0, 94.0]
+    }
+
+    fn hex_to_rgb_u32(hex: &str) -> u32 {
+        let c = hex_to_rgb_f32(hex);
+        rgb_u32(c[0] as u8, c[1] as u8, c[2] as u8)
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -565,29 +598,39 @@ mod win_ffi {
                 }
             }
 
+            let tok = gv_core::themes::resolve_tokens(&meta.scheme, meta.dark);
+            let primary_rgb = hex_to_rgb_f32(tok.primary);
+            let primary_dark_rgb = hex_to_rgb_f32(tok.primary_dark);
+            let primary_ink_rgb = hex_to_rgb_f32(tok.primary_ink);
+            let accent_rgb = hex_to_rgb_f32(tok.accent);
+            let accent_ink_rgb = hex_to_rgb_f32(tok.accent_ink);
+            let card_rgb = hex_to_rgb_f32(tok.card);
+            let border_tok_rgb = hex_to_rgb_f32(tok.border);
+            let shadow_tok_rgb = hex_to_rgb_f32(tok.shadow);
+            let muted_rgb = hex_to_rgb_f32(tok.muted);
+            let text_tok_u32 = hex_to_rgb_u32(tok.text);
+            let primary_ink_u32 = hex_to_rgb_u32(tok.primary_ink);
+            let accent_ink_u32 = hex_to_rgb_u32(tok.accent_ink);
+
             let (fill_c, border_c, shadow_c, text_rgb, bar_c, dot_c, grip_c) = if !live.active {
-                if meta.dark {
-                    ([23.0, 30.0, 26.0], [74.0, 222.0, 128.0], [0.0, 0.0, 0.0], rgb_u32(243, 244, 246), [100.0, 116.0, 108.0], [74.0, 222.0, 128.0], [156.0, 163.0, 175.0])
-                } else {
-                    ([255.0, 255.0, 255.0], [17.0, 24.0, 39.0], [15.0, 23.0, 42.0], rgb_u32(17, 24, 39), [156.0, 163.0, 175.0], [34.0, 197.0, 94.0], [17.0, 24.0, 39.0])
-                }
+                (card_rgb, border_tok_rgb, shadow_tok_rgb, text_tok_u32, muted_rgb, primary_rgb, muted_rgb)
             } else {
                 match (live.mode_kind, meta.dark) {
-                    (0, false) => ([34.0, 197.0, 94.0], [17.0, 24.0, 39.0], [15.0, 23.0, 42.0], rgb_u32(5, 46, 22), [5.0, 46.0, 22.0], [239.0, 68.0, 68.0], [5.0, 46.0, 22.0]),
-                    (0, true) => ([20.0, 36.0, 28.0], [74.0, 222.0, 128.0], [0.0, 0.0, 0.0], rgb_u32(243, 244, 246), [74.0, 222.0, 128.0], [248.0, 113.0, 113.0], [156.0, 163.0, 175.0]),
-                    (_, false) => ([250.0, 204.0, 21.0], [17.0, 24.0, 39.0], [15.0, 23.0, 42.0], rgb_u32(17, 24, 39), [17.0, 24.0, 39.0], [22.0, 163.0, 74.0], [17.0, 24.0, 39.0]),
-                    (_, true) => ([24.0, 31.0, 27.0], [250.0, 204.0, 21.0], [0.0, 0.0, 0.0], rgb_u32(243, 244, 246), [250.0, 204.0, 21.0], [74.0, 222.0, 128.0], [156.0, 163.0, 175.0]),
+                    (0, false) => (primary_rgb, border_tok_rgb, shadow_tok_rgb, primary_ink_u32, primary_ink_rgb, [239.0, 68.0, 68.0], primary_ink_rgb),
+                    (0, true) => (card_rgb, primary_rgb, shadow_tok_rgb, text_tok_u32, primary_rgb, [248.0, 113.0, 113.0], muted_rgb),
+                    (_, false) => (accent_rgb, border_tok_rgb, shadow_tok_rgb, accent_ink_u32, accent_ink_rgb, primary_rgb, accent_ink_rgb),
+                    (_, true) => (card_rgb, accent_rgb, shadow_tok_rgb, text_tok_u32, accent_rgb, primary_rgb, muted_rgb),
                 }
             };
 
             let btn_fill = if live.active {
                 if hover_btn { [248.0, 113.0, 113.0] } else { [239.0, 68.0, 68.0] }
             } else if hover_btn {
-                [74.0, 222.0, 128.0]
+                primary_dark_rgb
             } else {
-                [34.0, 197.0, 94.0]
+                primary_rgb
             };
-            let btn_icon_c = if live.active { [255.0, 255.0, 255.0] } else { [5.0, 46.0, 22.0] };
+            let btn_icon_c = if live.active { [255.0, 255.0, 255.0] } else { primary_ink_rgb };
             let btn_border_c = [17.0, 24.0, 39.0];
 
             let pulse = self.phase.sin() * 0.5 + 0.5;
@@ -802,19 +845,93 @@ mod win_ffi {
             thread::sleep(Duration::from_millis(2));
         }
     }
+
+    /// Instant clipboard paste (CF_UNICODETEXT + Ctrl+V) for ultra-fast Persian dictation
+    pub fn paste_unicode(text: &str) {
+        let clean = text.replace('\r', "").replace('\n', " ");
+        let w = wide(&clean);
+        let bytes = w.len() * size_of::<u16>();
+        let pasted = unsafe {
+            if OpenClipboard(null_mut()) == 0 {
+                false
+            } else {
+                let _ = EmptyClipboard();
+                let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                let ok = if !hmem.is_null() {
+                    let ptr = GlobalLock(hmem) as *mut u16;
+                    if !ptr.is_null() {
+                        copy_nonoverlapping(w.as_ptr(), ptr, w.len());
+                        GlobalUnlock(hmem);
+                        if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                            GlobalFree(hmem);
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        GlobalFree(hmem);
+                        false
+                    }
+                } else {
+                    false
+                };
+                CloseClipboard();
+                ok
+            }
+        };
+        if !pasted {
+            type_unicode(&clean);
+            return;
+        }
+        thread::sleep(Duration::from_millis(12));
+        let inputs = [
+            Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput { w_vk: VK_CONTROL, w_scan: 0, dw_flags: 0, time: 0, dw_extra_info: 0 },
+                },
+            },
+            Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput { w_vk: VK_V, w_scan: 0, dw_flags: 0, time: 0, dw_extra_info: 0 },
+                },
+            },
+            Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput { w_vk: VK_V, w_scan: 0, dw_flags: KEYEVENTF_KEYUP, time: 0, dw_extra_info: 0 },
+                },
+            },
+            Input {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput { w_vk: VK_CONTROL, w_scan: 0, dw_flags: KEYEVENTF_KEYUP, time: 0, dw_extra_info: 0 },
+                },
+            },
+        ];
+        unsafe {
+            let _ = SendInput(4, inputs.as_ptr(), size_of::<Input>() as i32);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 mod mac_ffi {
     use std::ffi::c_void;
-    use std::process::Command;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
     use std::thread;
     use std::time::Duration;
+
+    const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
+    const K_VK_ANSI_V: u16 = 9;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGEventCreateKeyboardEvent(source: *mut c_void, virtual_key: u16, key_down: bool) -> *mut c_void;
         fn CGEventKeyboardSetUnicodeString(event: *mut c_void, string_length: usize, unicode_string: *const u16);
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
         fn CGEventPost(tap: u32, event: *mut c_void);
     }
 
@@ -845,6 +962,39 @@ mod mac_ffi {
         }
     }
 
+    pub fn paste_unicode(text: &str) {
+        let clean = text.replace('\r', "").replace('\n', " ");
+        let ok = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(clean.as_bytes())?;
+                }
+                child.wait()
+            })
+            .is_ok_and(|s| s.success());
+        if !ok {
+            type_unicode(&clean);
+            return;
+        }
+        thread::sleep(Duration::from_millis(14));
+        unsafe {
+            let down = CGEventCreateKeyboardEvent(std::ptr::null_mut(), K_VK_ANSI_V, true);
+            if !down.is_null() {
+                CGEventSetFlags(down, K_CG_EVENT_FLAG_MASK_COMMAND);
+                CGEventPost(0, down);
+                CFRelease(down);
+            }
+            let up = CGEventCreateKeyboardEvent(std::ptr::null_mut(), K_VK_ANSI_V, false);
+            if !up.is_null() {
+                CGEventSetFlags(up, K_CG_EVENT_FLAG_MASK_COMMAND);
+                CGEventPost(0, up);
+                CFRelease(up);
+            }
+        }
+    }
+
     pub fn beep_start() {
         thread::spawn(|| {
             let _ = Command::new("afplay").arg("/System/Library/Sounds/Pop.aiff").spawn();
@@ -855,6 +1005,15 @@ mod mac_ffi {
         thread::spawn(|| {
             let _ = Command::new("afplay").arg("/System/Library/Sounds/Bottle.aiff").spawn();
         });
+    }
+
+    pub fn open_privacy_pane(kind: &str) {
+        let url = match kind {
+            "screen" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            "mic" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+            _ => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        };
+        let _ = Command::new("open").arg(url).spawn();
     }
 }
 
@@ -872,11 +1031,25 @@ pub fn beep_stop() {
     mac_ffi::beep_stop();
 }
 
-pub fn type_unicode(text: &str) {
-    #[cfg(windows)]
-    win_ffi::type_unicode(text);
+pub fn insert_text(text: &str, paste_mode: bool) {
+    if paste_mode {
+        #[cfg(windows)]
+        win_ffi::paste_unicode(text);
+        #[cfg(target_os = "macos")]
+        mac_ffi::paste_unicode(text);
+    } else {
+        #[cfg(windows)]
+        win_ffi::type_unicode(text);
+        #[cfg(target_os = "macos")]
+        mac_ffi::type_unicode(text);
+    }
+}
+
+pub fn open_macos_privacy_pane(kind: &str) {
     #[cfg(target_os = "macos")]
-    mac_ffi::type_unicode(text);
+    mac_ffi::open_privacy_pane(kind);
+    #[cfg(not(target_os = "macos"))]
+    let _ = kind;
 }
 
 #[cfg(windows)]
@@ -1095,9 +1268,9 @@ pub fn spawn_platform_thread<FGetHk, FSetHk, FMeta, FPress, FToggle, FMove>(
             let sleep_ms = if live.active || (cur_alpha > 0.5 && cur_alpha < 254.5) {
                 16
             } else if is_shown {
-                33
+                40
             } else {
-                45
+                55
             };
             thread::sleep(Duration::from_millis(sleep_ms));
         }
@@ -1142,9 +1315,6 @@ pub fn open_file_default(path: &str) {
     let _ = Command::new("cmd").args(["/C", "start", "", path]).spawn();
     #[cfg(target_os = "macos")]
     let _ = Command::new("open").arg(path).spawn();
-}
-pub fn get_hud_live() -> HudLiveState {
-    hud_live_lock().lock().map(|g| g.clone()).unwrap_or_default()
 }
 
 pub fn to_tauri_shortcut(raw: &str) -> Option<String> {

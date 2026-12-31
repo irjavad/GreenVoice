@@ -71,6 +71,7 @@ fn main() {
                         position: c.hud_position.clone(),
                         custom_xy: c.hud_x.zip(c.hud_y),
                         dark: c.theme == "dark",
+                        scheme: c.color_scheme.clone(),
                         ready_lang: c.dictation_lang.clone(),
                     }
                 },
@@ -88,7 +89,7 @@ fn main() {
                 },
             );
 
-            // macOS global shortcut + floating draggable pill HUD window
+            // macOS global shortcut + corner-positioned floating draggable pill HUD
             #[cfg(target_os = "macos")]
             {
                 engine_app::sync_macos_hotkey(app.handle(), &shared);
@@ -110,11 +111,7 @@ fn main() {
                 .build()
                 {
                     let cfg = shared.config.lock().unwrap().clone();
-                    if let (Some(x), Some(y)) = (cfg.hud_x, cfg.hud_y) {
-                        let _ = hud_win.set_position(tauri::Position::Physical(
-                            tauri::PhysicalPosition { x, y },
-                        ));
-                    }
+                    engine_app::position_macos_hud(&hud_win, &cfg.hud_position, cfg.hud_x.zip(cfg.hud_y));
                     if cfg.hud_enabled && cfg.hud_always_visible {
                         let _ = hud_win.show();
                     }
@@ -153,17 +150,20 @@ fn main() {
                         let _ = engine_app::toggle_dictation_core(&sh_menu, false);
                     }
                     "reset_hud" => {
-                        {
+                        let preset = {
                             let mut c = sh_menu.config.lock().unwrap();
                             c.hud_x = None;
                             c.hud_y = None;
                             let _ = c.save(&sh_menu.config_path);
-                        }
+                            c.hud_position.clone()
+                        };
                         sh_menu.hud_pos_gen.fetch_add(1, Ordering::Relaxed);
                         #[cfg(target_os = "macos")]
                         if let Some(w) = app_handle.get_webview_window("hud") {
-                            let _ = w.center();
+                            engine_app::position_macos_hud(&w, &preset, None);
                         }
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = preset;
                     }
                     "quit" => {
                         app_handle.exit(0);
@@ -203,6 +203,9 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            engine_app::get_themes,
+            engine_app::get_platform_info,
+            engine_app::open_macos_privacy_settings,
             engine_app::get_config,
             engine_app::save_config,
             engine_app::set_hotkey_paused,
@@ -217,6 +220,7 @@ fn main() {
             engine_app::save_live_archive,
             engine_app::start_file_job,
             engine_app::cancel_file_job,
+            engine_app::get_file_srt,
             engine_app::get_state,
             engine_app::list_models,
             engine_app::download_model_cmd,

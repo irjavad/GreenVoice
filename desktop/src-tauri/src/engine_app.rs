@@ -5,6 +5,7 @@ use gv_core::decode::{self, Resampler};
 use gv_core::diarize::Diarizer;
 use gv_core::engine::{self, ModelPool};
 use gv_core::models;
+use gv_core::themes;
 use gv_core::tinyasr;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -61,6 +62,42 @@ pub fn sync_macos_hud_visibility(shared: &AppShared, live_active: bool) {
                 let _ = w.hide();
             }
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn position_macos_hud(w: &tauri::WebviewWindow, preset: &str, custom_xy: Option<(i32, i32)>) {
+    if let Some((x, y)) = custom_xy {
+        let _ = w.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+        return;
+    }
+    let mon = w
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| w.primary_monitor().ok().flatten());
+    if let Some(m) = mon {
+        let sz = m.size();
+        let pos = m.position();
+        let scale = m.scale_factor().max(1.0);
+        let hud_w = (274.0 * scale) as i32;
+        let hud_h = (56.0 * scale) as i32;
+        let margin = (24.0 * scale) as i32;
+        let top_margin = (44.0 * scale) as i32;
+        let bottom_margin = (72.0 * scale) as i32;
+        let sw = sz.width as i32;
+        let sh = sz.height as i32;
+
+        let (x, y) = match preset {
+            "top-left" => (pos.x + margin, pos.y + top_margin),
+            "top-right" => (pos.x + sw - hud_w - margin, pos.y + top_margin),
+            "bottom-left" => (pos.x + margin, pos.y + sh - hud_h - bottom_margin),
+            "bottom-right" => (pos.x + sw - hud_w - margin, pos.y + sh - hud_h - bottom_margin),
+            _ => (pos.x + (sw - hud_w) / 2, pos.y + sh - hud_h - bottom_margin),
+        };
+        let _ = w.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+    } else {
+        let _ = w.center();
     }
 }
 
@@ -173,7 +210,6 @@ impl AppShared {
             .map(|d| d.join("gv-sysaudio"))
             .filter(|p| p.exists());
 
-        // Also check legacy local folder on dev machine if no bundled models exist
         if bundled_models_dir.is_none() {
             let legacy_models = Path::new(r"D:\Javad Voice To Text\models");
             if legacy_models.exists() {
@@ -262,6 +298,24 @@ fn build_diarizer(shared: &AppShared, threshold: f32) -> Diarizer {
     )
 }
 
+fn probe_duration_any(path: &Path, shared: &AppShared) -> f64 {
+    if let Some(d) = decode::probe_duration_native(path) {
+        return d;
+    }
+    let ff = shared.ffmpeg_bin.to_string_lossy().to_string();
+    if let Ok(out) = sys_platform::silent_cmd(&ff)
+        .args(["-hide_banner", "-i"])
+        .arg(path)
+        .output()
+    {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if let Some(d) = decode::parse_ffmpeg_duration(&stderr) {
+            return d;
+        }
+    }
+    0.0
+}
+
 pub fn stop_live_session(shared: &AppShared, with_beep: bool) {
     if shared.live_state.lock().unwrap().running {
         shared.live_stop.store(true, Ordering::Relaxed);
@@ -273,6 +327,7 @@ pub fn stop_live_session(shared: &AppShared, with_beep: bool) {
 
 pub struct LiveReq {
     pub is_dictation: bool,
+    pub paste_mode: bool,
     pub source: String,
     pub lang_mode: String,
     pub beam: usize,
@@ -436,7 +491,12 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
             let mut st = shared.live_state.lock().unwrap();
             st.active_lang = format!("{lang_code} ({model_file})");
             st.phase = if req.is_dictation {
-                "تایپ سراسری فعال — هرچه بگویید در محل مکان‌نما تایپ می‌شود".to_string()
+                if req.paste_mode {
+                    "تایپ سراسری فعال (حالت درج سریع کلیپ‌بورد)"
+                } else {
+                    "تایپ سراسری فعال — هرچه بگویید در محل مکان‌نما تایپ می‌شود"
+                }
+                .to_string()
             } else {
                 match src_str {
                     "system" => "استودیو زنده: در حال شنود صدای سیستم".to_string(),
@@ -470,7 +530,7 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                                 to_type.push(' ');
                             }
                             to_type.push_str(trimmed);
-                            sys_platform::type_unicode(&to_type);
+                            sys_platform::insert_text(&to_type, req.paste_mode);
                             typed_any = true;
 
                             let (stamp, clock) = now_stamp();
@@ -613,7 +673,7 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
     Ok(())
 }
 
-// ================= File & Video Streaming (Pure-Rust Symphonia + Bundled FFmpeg Fallback) =================
+// ================= File & Video Streaming =================
 pub struct FileJobReq {
     pub files: Vec<PathBuf>,
     pub lang_mode: String,
@@ -679,7 +739,7 @@ fn output_path_for(input: &Path, shared: &AppShared, ext: &str) -> PathBuf {
 
 pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared, idx: usize, total: usize) -> Result<(), String> {
     let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("audio");
-    let dur = decode::probe_duration_native(path).unwrap_or(0.0);
+    let dur = probe_duration_any(path, shared);
 
     {
         let mut st = shared.file_state.lock().unwrap();
@@ -739,6 +799,7 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
     let mut file_text = String::new();
     let mut all_words: Vec<(Option<usize>, tinyasr::Word)> = Vec::new();
     let started = Instant::now();
+    let mut samples_fed: u64 = 0;
 
     if total > 1 {
         let mut st = shared.file_state.lock().unwrap();
@@ -784,7 +845,7 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
         }
 
         let elapsed = started.elapsed().as_secs_f64().max(0.05);
-        let pct = if dur > 0.0 { (pos / dur * 100.0).min(99.9) } else { 0.0 };
+        let pct = if dur > 0.0 { (pos / dur * 100.0).min(99.5) } else { 0.0 };
 
         let mut st = shared.file_state.lock().unwrap();
         if !prefix.is_empty() {
@@ -802,8 +863,8 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
         st.rtf = pos / elapsed;
     };
 
-    // Try pure-Rust Symphonia first; seamlessly fallback to bundled FFmpeg (Opus/OGG Telegram voices, AVI, MOV, etc.)
     let native_res = decode::stream_audio_native(path, &shared.file_cancel, |chunk| {
+        samples_fed += chunk.len() as u64;
         if has_diarizer {
             ring.extend(chunk.iter().copied());
             if ring.len() > 640_000 {
@@ -813,9 +874,19 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
             }
         }
         tx.push(chunk);
+        let mut emitted = false;
         while let Some(words) = tx.next() {
+            emitted = true;
             let pos = tx.position() as f64;
             emit_piece(words, &ring, ring_start, pos);
+        }
+        if !emitted && dur > 0.0 {
+            let pos = (samples_fed as f64 / 16000.0).min(dur);
+            let elapsed = started.elapsed().as_secs_f64().max(0.05);
+            let mut st = shared.file_state.lock().unwrap();
+            st.pos_sec = pos;
+            st.progress = (pos / dur * 100.0).min(99.0);
+            st.rtf = pos / elapsed;
         }
     });
 
@@ -864,6 +935,7 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
                 pcm_buf.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
             }
             if !pcm_buf.is_empty() {
+                samples_fed += pcm_buf.len() as u64;
                 if has_diarizer {
                     ring.extend(pcm_buf.iter().copied());
                     if ring.len() > 640_000 {
@@ -873,9 +945,19 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
                     }
                 }
                 tx.push(&pcm_buf);
+                let mut emitted = false;
                 while let Some(words) = tx.next() {
+                    emitted = true;
                     let pos = tx.position() as f64;
                     emit_piece(words, &ring, ring_start, pos);
+                }
+                if !emitted && dur > 0.0 {
+                    let pos = (samples_fed as f64 / 16000.0).min(dur);
+                    let elapsed = started.elapsed().as_secs_f64().max(0.05);
+                    let mut st = shared.file_state.lock().unwrap();
+                    st.pos_sec = pos;
+                    st.progress = (pos / dur * 100.0).min(99.0);
+                    st.rtf = pos / elapsed;
                 }
             }
         }
@@ -979,6 +1061,25 @@ fn merge_hotwords(cfg: &AppConfig, profile: &str, extra: &str) -> Vec<String> {
 }
 
 #[tauri::command]
+pub fn get_themes() -> serde_json::Value {
+    serde_json::to_value(themes::list_palettes()).unwrap_or_else(|_| serde_json::json!([]))
+}
+
+#[tauri::command]
+pub fn get_platform_info() -> serde_json::Value {
+    serde_json::json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "version": env!("CARGO_PKG_VERSION")
+    })
+}
+
+#[tauri::command]
+pub fn open_macos_privacy_settings(kind: String) {
+    sys_platform::open_macos_privacy_pane(&kind);
+}
+
+#[tauri::command]
 pub fn get_config(state: tauri::State<'_, Arc<AppShared>>) -> serde_json::Value {
     let cfg = state.config.lock().unwrap().clone();
     serde_json::json!({
@@ -994,7 +1095,7 @@ pub fn save_config(
     mut new_cfg: AppConfig,
 ) -> Result<(), String> {
     let _ = &app;
-    new_cfg.diarize_threshold = new_cfg.diarize_threshold.clamp(0.30, 0.80);
+    new_cfg.sanitize();
     let pos_changed = {
         let old = state.config.lock().unwrap();
         if old.hud_position == new_cfg.hud_position && new_cfg.hud_x.is_none() {
@@ -1009,6 +1110,7 @@ pub fn save_config(
             false
         }
     };
+    let preset_for_mac = new_cfg.hud_position.clone();
     new_cfg.save(&state.config_path)?;
     *state.config.lock().unwrap() = new_cfg;
     state.hotkey_gen.fetch_add(1, Ordering::Relaxed);
@@ -1017,10 +1119,18 @@ pub fn save_config(
     }
     #[cfg(target_os = "macos")]
     {
+        use tauri::Manager;
         sync_macos_hotkey(&app, &state);
         let active = state.live_state.lock().unwrap().running;
         sync_macos_hud_visibility(&state, active);
+        if pos_changed {
+            if let Some(w) = app.get_webview_window("hud") {
+                position_macos_hud(&w, &preset_for_mac, None);
+            }
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = preset_for_mac;
     Ok(())
 }
 
@@ -1036,32 +1146,38 @@ pub fn set_hotkey_paused(app: tauri::AppHandle, state: tauri::State<'_, Arc<AppS
 #[tauri::command]
 pub fn reset_hud_pos(app: tauri::AppHandle, state: tauri::State<'_, Arc<AppShared>>) {
     let _ = &app;
-    {
+    let preset = {
         let mut c = state.config.lock().unwrap();
         c.hud_x = None;
         c.hud_y = None;
         let _ = c.save(&state.config_path);
-    }
+        c.hud_position.clone()
+    };
     state.hud_pos_gen.fetch_add(1, Ordering::Relaxed);
     #[cfg(target_os = "macos")]
     {
         use tauri::Manager;
         if let Some(w) = app.get_webview_window("hud") {
-            let _ = w.center();
+            position_macos_hud(&w, &preset, None);
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = preset;
 }
 
 #[tauri::command]
 pub fn get_hud_state(state: tauri::State<'_, Arc<AppShared>>) -> serde_json::Value {
     let live = sys_platform::get_hud_live();
     let cfg = state.config.lock().unwrap();
+    let tok = themes::resolve_tokens(&cfg.color_scheme, cfg.theme == "dark");
     serde_json::json!({
         "active": live.active,
         "mode_kind": live.mode_kind,
         "title": live.title,
         "level": live.level,
         "dark": cfg.theme == "dark",
+        "scheme": cfg.color_scheme,
+        "tokens": tok,
         "ready_lang": cfg.dictation_lang
     })
 }
@@ -1078,6 +1194,7 @@ pub fn toggle_dictation_core(shared: &Arc<AppShared>, check_enabled: bool) -> Re
         }
         let req = LiveReq {
             is_dictation: true,
+            paste_mode: cfg.dictation_paste_mode,
             source: "mic".to_string(),
             lang_mode: cfg.dictation_lang.clone(),
             beam: cfg.dictation_beam.max(1),
@@ -1110,6 +1227,7 @@ pub fn start_live(state: tauri::State<'_, Arc<AppShared>>, payload: LiveStartDto
     let cfg = state.config.lock().unwrap().clone();
     let req = LiveReq {
         is_dictation: false,
+        paste_mode: false,
         source: payload.source,
         lang_mode: payload.lang,
         beam: payload.beam.max(1),
@@ -1198,6 +1316,11 @@ pub fn cancel_file_job(state: tauri::State<'_, Arc<AppShared>>) {
 }
 
 #[tauri::command]
+pub fn get_file_srt(state: tauri::State<'_, Arc<AppShared>>) -> String {
+    state.file_state.lock().unwrap().srt.clone()
+}
+
+#[tauri::command]
 pub fn get_state(state: tauri::State<'_, Arc<AppShared>>, live_since: usize, file_since: usize) -> serde_json::Value {
     let mut lv = state.live_state.lock().unwrap();
     let l_len = lv.transcript.len();
@@ -1247,7 +1370,7 @@ pub fn get_state(state: tauri::State<'_, Arc<AppShared>>, live_since: usize, fil
         "error": fl.error,
         "total_len": f_len,
         "delta": f_delta,
-        "srt": fl.srt
+        "has_srt": !fl.srt.is_empty()
     });
     drop(fl);
 
