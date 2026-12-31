@@ -1,6 +1,7 @@
 package com.irjavad.greenvoice
 
 import android.content.Intent
+import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.core.content.ContextCompat
@@ -8,10 +9,7 @@ import androidx.core.content.ContextCompat
 class GreenVoiceTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
-        qsTile?.apply {
-            state = if (FloatingBubbleService.isRunning) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-            updateTile()
-        }
+        syncTile()
     }
 
     override fun onClick() {
@@ -28,8 +26,16 @@ class GreenVoiceTileService : TileService() {
         } else {
             ContextCompat.startForegroundService(this, intent)
         }
+        syncTile(!FloatingBubbleService.isRunning)
+    }
+
+    private fun syncTile(forceActive: Boolean? = null) {
+        val active = forceActive ?: FloatingBubbleService.isRunning
         qsTile?.apply {
-            state = if (FloatingBubbleService.isRunning) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
+            state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                subtitle = if (active) "شناور فعال" else "خاموش"
+            }
             updateTile()
         }
     }

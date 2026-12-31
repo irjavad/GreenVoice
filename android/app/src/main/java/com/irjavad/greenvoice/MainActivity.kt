@@ -707,6 +707,11 @@ class MainActivity : AppCompatActivity() {
         tokens = ThemeSystem.current(this)
         buildEntireScreen()
         if (cachedModelsJson.isNotEmpty()) renderModelsSummary(cachedModelsJson)
+        if (FloatingBubbleService.isRunning) {
+            startService(Intent(this, FloatingBubbleService::class.java).apply {
+                action = FloatingBubbleService.ACTION_REFRESH_STYLE
+            })
+        }
     }
 
     // =========================================================================
@@ -1326,7 +1331,14 @@ class MainActivity : AppCompatActivity() {
         card.addView(makeLangSelector(
             listOf("fa" to "فارسی", "en-fa" to "دوزبانه", "en" to "انگلیسی"),
             curLang
-        ) { prefs.edit().putString("bubble_lang", it).apply() })
+        ) {
+            prefs.edit().putString("bubble_lang", it).apply()
+            if (FloatingBubbleService.isRunning) {
+                startService(Intent(this, FloatingBubbleService::class.java).apply {
+                    action = FloatingBubbleService.ACTION_REFRESH_STYLE
+                })
+            }
+        })
 
         card.addView(NeoToggleCard(
             this,
@@ -1357,11 +1369,23 @@ class MainActivity : AppCompatActivity() {
             toast("دکمه شناور فعال شد")
         }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) } })
 
-        btnRow.addView(makeNeoButton("بستن دکمه", tokens.danger, Color.parseColor("#111827")) {
+        btnRow.addView(makeNeoButton("بستن", tokens.danger, Color.parseColor("#111827")) {
             startService(Intent(this, FloatingBubbleService::class.java).apply { action = FloatingBubbleService.ACTION_STOP })
             toast("دکمه شناور بسته شد")
         })
         card.addView(btnRow)
+
+        card.addView(makeNeoButton("بازنشانی مکان دکمه شناور", tokens.cardAlt, tokens.text, compact = true) {
+            prefs.edit().remove("bubble_x").remove("bubble_y").apply()
+            if (FloatingBubbleService.isRunning) {
+                startService(Intent(this, FloatingBubbleService::class.java).apply { action = FloatingBubbleService.ACTION_RESET_POS })
+            }
+            toast("مکان دکمه شناور به حالت پیش‌فرض برگشت")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        })
         card.addView(makeSubtitle("نکته: از نوار ابزار بالای گوشی (Quick Settings) هم می‌توانید کاشی «Green Voice» را اضافه کنید."))
         col.addView(card)
 
@@ -1376,8 +1400,16 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setPadding(0, 0, 0, 0)
         })
+        hRow.addView(makeNeoButton("کپی آخرین", tokens.accent, tokens.accentInk, compact = true) {
+            val last = prefs.getString("bubble_last_text", "").orEmpty()
+            if (last.isBlank()) toast("متنی در تاریخچه نیست") else copyToClipboard(last)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            }
+        })
         hRow.addView(makeNeoButton("پاک کردن", tokens.danger, Color.parseColor("#111827"), compact = true) {
-            prefs.edit().remove("bubble_history").apply()
+            prefs.edit().remove("bubble_history").remove("bubble_last_text").apply()
             refreshBubbleHistoryUi()
         })
         histCard.addView(hRow)
