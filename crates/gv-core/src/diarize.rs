@@ -234,62 +234,133 @@ impl Diarizer {
 
 type CampPlan = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
 
-/// Pure-Rust neural speaker embedder (3D-Speaker CAM++) using tract-onnx
+/// Pure-Rust neural speaker embedder (3D-Speaker CAM++) using tract-onnx with fixed concrete frame window
 pub struct TractCampPlus {
     model: CampPlan,
     channels_last: bool,
+    fixed_frames: usize,
 }
 
 impl TractCampPlus {
+    fn try_build(model_path: &Path, frames: usize, channels_last: bool, optimized: bool) -> Result<Self, String> {
+        let mut raw = tract_onnx::onnx()
+            .model_for_path(model_path)
+            .map_err(|e| format!("model_for_path: {e:?}"))?;
+        let shape = if channels_last {
+            tvec!(TDim::Val(1), TDim::Val(frames as i64), TDim::Val(80))
+        } else {
+            tvec!(TDim::Val(1), TDim::Val(80), TDim::Val(frames as i64))
+        };
+        raw.set_input_fact(0, InferenceFact::dt_shape(f32::datum_type(), shape))
+            .map_err(|e| format!("set_input_fact: {e:?}"))?;
+
+        let model = if optimized {
+            raw.into_optimized()
+                .map_err(|e| format!("into_optimized: {e:?}"))?
+                .into_runnable()
+                .map_err(|e| format!("into_runnable: {e:?}"))?
+        } else {
+            raw.into_typed()
+                .map_err(|e| format!("into_typed: {e:?}"))?
+                .into_runnable()
+                .map_err(|e| format!("into_runnable: {e:?}"))?
+        };
+
+        // Dry-run verification to guarantee inference succeeds at runtime
+        let dummy: Tensor = if channels_last {
+            tract_ndarray::Array3::<f32>::zeros((1, frames, 80)).into()
+        } else {
+            tract_ndarray::Array3::<f32>::zeros((1, 80, frames)).into()
+        };
+        let outs = model
+            .run(tvec!(dummy.into()))
+            .map_err(|e| format!("dry_run: {e:?}"))?;
+        let first = outs
+            .first()
+            .ok_or_else(|| "dry_run returned empty outputs".to_string())?;
+        let view = first
+            .to_array_view::<f32>()
+            .map_err(|e| format!("dry_run output view: {e:?}"))?;
+        if view.is_empty() {
+            return Err("dry_run output tensor is empty".to_string());
+        }
+
+        Ok(Self {
+            model,
+            channels_last,
+            fixed_frames: frames,
+        })
+    }
+
     pub fn load(model_path: &Path) -> Result<Self, String> {
         if !model_path.exists() {
             return Err("مدل campplus.onnx نصب نشده است".to_string());
         }
-        let mut last_err = String::new();
-        for &channels_last in &[true, false] {
-            let res: TractResult<CampPlan> = (|| {
-                let mut raw = tract_onnx::onnx().model_for_path(model_path)?;
-                let t_sym = raw.symbols.sym("T");
-                let shape = if channels_last {
-                    tvec!(TDim::Val(1), TDim::Sym(t_sym), TDim::Val(80))
-                } else {
-                    tvec!(TDim::Val(1), TDim::Val(80), TDim::Sym(t_sym))
-                };
-                raw.set_input_fact(0, InferenceFact::dt_shape(f32::datum_type(), shape))?;
-                raw.into_optimized()?.into_runnable()
-            })();
-            match res {
-                Ok(model) => return Ok(Self { model, channels_last }),
-                Err(e) => last_err = format!("{e:?}"),
+        let candidates = [
+            (200usize, true, true),
+            (200usize, true, false),
+            (400usize, true, true),
+            (200usize, false, true),
+            (200usize, false, false),
+        ];
+        let mut errs = Vec::new();
+        for &(frames, ch_last, opt) in &candidates {
+            match Self::try_build(model_path, frames, ch_last, opt) {
+                Ok(m) => return Ok(m),
+                Err(e) => errs.push(format!("(frames={frames}, ch_last={ch_last}, opt={opt}): {e}")),
             }
         }
-        Err(format!("بارگذاری مدل عصبی CAM++ با tract-onnx ناموفق بود: {last_err}"))
+        Err(format!(
+            "بارگذاری مدل عصبی CAM++ با tract-onnx ناموفق بود:\n{}",
+            errs.join("\n")
+        ))
     }
-}
 
-impl SpeakerEmbedder for TractCampPlus {
-    fn embed(&mut self, pcm_16k: &[f32]) -> Option<Vec<f32>> {
+    pub fn embed_result(&mut self, pcm_16k: &[f32]) -> Result<Vec<f32>, String> {
         let (n_frames, feats) = compute_fbank_80(pcm_16k);
         if n_frames < 10 {
-            return None;
+            return Err("صدا کوتاه‌تر از حد مجاز است".to_string());
         }
+
+        let target = self.fixed_frames;
+        let mut fixed = vec![0.0f32; target * 80];
+        if n_frames >= target {
+            let start_f = (n_frames - target) / 2;
+            let off = start_f * 80;
+            fixed.copy_from_slice(&feats[off..off + target * 80]);
+        } else {
+            for f in 0..target {
+                let src_f = f % n_frames;
+                fixed[f * 80..(f + 1) * 80].copy_from_slice(&feats[src_f * 80..(src_f + 1) * 80]);
+            }
+        }
+
         let tensor: Tensor = if self.channels_last {
-            tract_ndarray::Array3::from_shape_vec((1, n_frames, 80), feats)
-                .ok()?
+            tract_ndarray::Array3::from_shape_vec((1, target, 80), fixed)
+                .map_err(|e| format!("shape: {e}"))?
                 .into()
         } else {
-            let mut transposed = vec![0.0f32; 80 * n_frames];
-            for f in 0..n_frames {
+            let mut transposed = vec![0.0f32; 80 * target];
+            for f in 0..target {
                 for m in 0..80 {
-                    transposed[m * n_frames + f] = feats[f * 80 + m];
+                    transposed[m * target + f] = fixed[f * 80 + m];
                 }
             }
-            tract_ndarray::Array3::from_shape_vec((1, 80, n_frames), transposed)
-                .ok()?
+            tract_ndarray::Array3::from_shape_vec((1, 80, target), transposed)
+                .map_err(|e| format!("shape: {e}"))?
                 .into()
         };
-        let outputs = self.model.run(tvec!(tensor.into())).ok()?;
-        let view = outputs.first()?.to_array_view::<f32>().ok()?;
+
+        let outputs = self
+            .model
+            .run(tvec!(tensor.into()))
+            .map_err(|e| format!("run: {e:?}"))?;
+        let first = outputs
+            .first()
+            .ok_or_else(|| "empty model outputs".to_string())?;
+        let view = first
+            .to_array_view::<f32>()
+            .map_err(|e| format!("output view: {e:?}"))?;
         let mut emb: Vec<f32> = view.iter().copied().collect();
         let norm: f32 = emb.iter().map(|x| x * x).sum::<f32>().sqrt();
         if norm > 1e-9 {
@@ -297,7 +368,13 @@ impl SpeakerEmbedder for TractCampPlus {
                 *v /= norm;
             }
         }
-        Some(emb)
+        Ok(emb)
+    }
+}
+
+impl SpeakerEmbedder for TractCampPlus {
+    fn embed(&mut self, pcm_16k: &[f32]) -> Option<Vec<f32>> {
+        self.embed_result(pcm_16k).ok()
     }
 }
 
@@ -314,10 +391,15 @@ mod camp_tests {
         assert!(path.exists(), "campplus.onnx not found at {}", path.display());
         let mut embedder = TractCampPlus::load(path).expect("Failed to load CAM++ in tract-onnx");
         let pcm: Vec<f32> = (0..32000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
-        let emb = embedder.embed(&pcm).expect("Inference returned None");
+        let emb = embedder.embed_result(&pcm).expect("CAM++ inference failed");
         assert!(emb.len() >= 128, "Unexpected embedding dim: {}", emb.len());
         let norm: f32 = emb.iter().map(|x| x * x).sum::<f32>().sqrt();
         assert!((norm - 1.0).abs() < 1e-3, "Embedding not unit-normalized: {}", norm);
-        println!("CAM++ pure-Rust verified! dim={}, norm={:.4}", emb.len(), norm);
+        println!(
+            "CAM++ pure-Rust verified! dim={}, norm={:.4}, fixed_frames={}",
+            emb.len(),
+            norm,
+            embedder.fixed_frames
+        );
     }
 }

@@ -72,7 +72,7 @@ jobs:
         env:
           CAMPPLUS_PATH: ${{ github.workspace }}/desktop/src-tauri/resources/models/campplus.onnx
         run: |
-          cargo test -p gv-core campplus_real_model_inference -- --ignored --nocapture
+          cargo test --release -p gv-core campplus_real_model_inference -- --ignored --nocapture
 
       - name: Bundle Static FFmpeg
         shell: bash
