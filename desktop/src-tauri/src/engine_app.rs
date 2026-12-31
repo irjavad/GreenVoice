@@ -13,9 +13,56 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static GLOBAL_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+pub fn set_app_handle(handle: tauri::AppHandle) {
+    let _ = GLOBAL_APP_HANDLE.set(handle);
+}
+
+#[cfg(target_os = "macos")]
+pub fn sync_macos_hotkey(app: &tauri::AppHandle, shared: &AppShared) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let _ = app.global_shortcut().unregister_all();
+    let (hk, enabled) = {
+        let c = shared.config.lock().unwrap();
+        (
+            c.hotkey.clone(),
+            c.dictation_enabled && !shared.hotkey_paused.load(Ordering::Relaxed),
+        )
+    };
+    if !enabled {
+        shared.hotkey_ok.store(true, Ordering::Relaxed);
+        return;
+    }
+    if let Some(norm) = sys_platform::to_tauri_shortcut(&hk) {
+        let ok = app.global_shortcut().register(norm.as_str()).is_ok();
+        shared.hotkey_ok.store(ok, Ordering::Relaxed);
+    } else {
+        shared.hotkey_ok.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn sync_macos_hud_visibility(shared: &AppShared, live_active: bool) {
+    use tauri::Manager;
+    if let Some(app) = GLOBAL_APP_HANDLE.get() {
+        if let Some(w) = app.get_webview_window("hud") {
+            let (enabled, always) = {
+                let c = shared.config.lock().unwrap();
+                (c.hud_enabled, c.hud_always_visible)
+            };
+            if enabled && (live_active || always) {
+                let _ = w.show();
+            } else {
+                let _ = w.hide();
+            }
+        }
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DictationEntry {
@@ -74,6 +121,9 @@ pub struct AppShared {
     pub config: Mutex<AppConfig>,
     pub config_path: PathBuf,
     pub models_dir: PathBuf,
+    pub bundled_models_dir: Option<PathBuf>,
+    pub ffmpeg_bin: PathBuf,
+    pub mac_sysaudio_bin: Option<PathBuf>,
     pub pool: ModelPool,
     pub file_state: Mutex<FileState>,
     pub file_cancel: AtomicBool,
@@ -88,23 +138,53 @@ pub struct AppShared {
     pub hotkey_paused: AtomicBool,
 }
 
+fn find_resource_subdir(resource_dir: Option<&Path>, sub: &str) -> Option<PathBuf> {
+    let rd = resource_dir?;
+    let c1 = rd.join("resources").join(sub);
+    if c1.exists() {
+        return Some(c1);
+    }
+    let c2 = rd.join(sub);
+    if c2.exists() {
+        return Some(c2);
+    }
+    None
+}
+
 impl AppShared {
-    pub fn new(app_dir: PathBuf, default_outputs: PathBuf) -> Self {
+    pub fn new(app_dir: PathBuf, default_outputs: PathBuf, resource_dir: Option<PathBuf>) -> Self {
         let _ = fs::create_dir_all(&app_dir);
         let config_path = app_dir.join("config.json");
         let models_dir = app_dir.join("models");
         let _ = fs::create_dir_all(&models_dir);
 
-        // Auto-import existing local models if present so user doesn't re-download
-        let legacy_models = Path::new(r"D:\Javad Voice To Text\models");
-        if legacy_models.exists() {
-            if let Ok(entries) = fs::read_dir(legacy_models) {
-                for entry in entries.flatten() {
-                    let src = entry.path();
-                    if src.is_file() {
-                        let dst = models_dir.join(entry.file_name());
-                        if !dst.exists() {
-                            let _ = fs::copy(&src, &dst);
+        let bundled_models_dir = find_resource_subdir(resource_dir.as_deref(), "models");
+        let bundled_bin_dir = find_resource_subdir(resource_dir.as_deref(), "bin");
+
+        let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let ffmpeg_bin = bundled_bin_dir
+            .as_ref()
+            .map(|d| d.join(ffmpeg_name))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from(ffmpeg_name));
+
+        let mac_sysaudio_bin = bundled_bin_dir
+            .as_ref()
+            .map(|d| d.join("gv-sysaudio"))
+            .filter(|p| p.exists());
+
+        // Also check legacy local folder on dev machine if no bundled models exist
+        if bundled_models_dir.is_none() {
+            let legacy_models = Path::new(r"D:\Javad Voice To Text\models");
+            if legacy_models.exists() {
+                if let Ok(entries) = fs::read_dir(legacy_models) {
+                    for entry in entries.flatten() {
+                        let src = entry.path();
+                        if src.is_file() {
+                            let dst = models_dir.join(entry.file_name());
+                            if !dst.exists() {
+                                let _ = fs::copy(&src, &dst);
+                            }
                         }
                     }
                 }
@@ -116,6 +196,9 @@ impl AppShared {
             config: Mutex::new(config),
             config_path,
             models_dir,
+            bundled_models_dir,
+            ffmpeg_bin,
+            mac_sysaudio_bin,
             pool: ModelPool::default(),
             file_state: Mutex::new(FileState::default()),
             file_cancel: AtomicBool::new(false),
@@ -171,10 +254,14 @@ fn slice_ring(ring: &VecDeque<f32>, ring_start: u64, start_s: f32, end_s: f32) -
     ring.range(i0..i1).copied().collect()
 }
 
-fn build_diarizer(models_dir: &Path, threshold: f32) -> Diarizer {
-    let embedder: Option<Box<dyn SpeakerEmbedder>> = TractCampPlus::load(&models_dir.join("campplus.onnx"))
-        .ok()
-        .map(|m| Box::new(m) as Box<dyn SpeakerEmbedder>);
+fn build_diarizer(shared: &AppShared, threshold: f32) -> Diarizer {
+    let embedder: Option<Box<dyn SpeakerEmbedder>> = models::resolve_model_path(
+        &shared.models_dir,
+        shared.bundled_models_dir.as_deref(),
+        "campplus.onnx",
+    )
+    .and_then(|p| TractCampPlus::load(&p).ok())
+    .map(|m| Box::new(m) as Box<dyn SpeakerEmbedder>);
     Diarizer::new(embedder, threshold)
 }
 
@@ -253,11 +340,18 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
         title: hud_title.clone(),
         level: 12,
     });
+    #[cfg(target_os = "macos")]
+    sync_macos_hud_visibility(&shared, true);
 
     thread::spawn(move || {
         let (model_file, lang_code) = ModelPool::resolve_model_file(&req.lang_mode, None);
         let use_para = req.use_para && !(!req.is_dictation && req.diarize);
-        let models = match shared.pool.load(&shared.models_dir, model_file, use_para) {
+        let models = match shared.pool.load_with_bundled(
+            &shared.models_dir,
+            shared.bundled_models_dir.as_deref(),
+            model_file,
+            use_para,
+        ) {
             Ok(m) => m,
             Err(e) => {
                 let mut st = shared.live_state.lock().unwrap();
@@ -265,6 +359,8 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                 st.mode = "idle".to_string();
                 st.error = e;
                 sys_platform::update_hud_live(HudLiveState::default());
+                #[cfg(target_os = "macos")]
+                sync_macos_hud_visibility(&shared, false);
                 return;
             }
         };
@@ -279,6 +375,8 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                 st.mode = "idle".to_string();
                 st.error = e;
                 sys_platform::update_hud_live(HudLiveState::default());
+                #[cfg(target_os = "macos")]
+                sync_macos_hud_visibility(&shared, false);
                 return;
             }
         };
@@ -289,7 +387,7 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
 
         let mut diarizer = if !req.is_dictation && req.diarize {
             shared.live_state.lock().unwrap().phase = "راه‌اندازی مدل تشخیص گوینده...".to_string();
-            Some(build_diarizer(&shared.models_dir, threshold))
+            Some(build_diarizer(&shared, threshold))
         } else {
             None
         };
@@ -302,7 +400,7 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
 
         let src_str = if req.is_dictation { "mic" } else { req.source.as_str() };
         if src_str == "mic" || src_str == "both" {
-            match open_capture_stream(false, Arc::clone(&mic_buf), Arc::clone(&lvl)) {
+            match open_capture_stream(false, None, Arc::clone(&mic_buf), Arc::clone(&lvl)) {
                 Ok(s) => _streams.push(s),
                 Err(e) => {
                     let mut st = shared.live_state.lock().unwrap();
@@ -310,12 +408,19 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                     st.mode = "idle".to_string();
                     st.error = e;
                     sys_platform::update_hud_live(HudLiveState::default());
+                    #[cfg(target_os = "macos")]
+                    sync_macos_hud_visibility(&shared, false);
                     return;
                 }
             }
         }
         if src_str == "system" || src_str == "both" {
-            match open_capture_stream(true, Arc::clone(&sys_buf), Arc::clone(&lvl)) {
+            match open_capture_stream(
+                true,
+                shared.mac_sysaudio_bin.as_deref(),
+                Arc::clone(&sys_buf),
+                Arc::clone(&lvl),
+            ) {
                 Ok(s) => _streams.push(s),
                 Err(e) => {
                     let mut st = shared.live_state.lock().unwrap();
@@ -323,6 +428,8 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                     st.mode = "idle".to_string();
                     st.error = e;
                     sys_platform::update_hud_live(HudLiveState::default());
+                    #[cfg(target_os = "macos")]
+                    sync_macos_hud_visibility(&shared, false);
                     return;
                 }
             }
@@ -496,6 +603,8 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
 
         shared.live_level.store(0, Ordering::Relaxed);
         sys_platform::update_hud_live(HudLiveState::default());
+        #[cfg(target_os = "macos")]
+        sync_macos_hud_visibility(&shared, false);
         let mut st = shared.live_state.lock().unwrap();
         st.running = false;
         st.mode = "idle".to_string();
@@ -507,7 +616,7 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
     Ok(())
 }
 
-// ================= File & Video Streaming (Pure-Rust Symphonia + FFmpeg Fallback) =================
+// ================= File & Video Streaming (Pure-Rust Symphonia + Bundled FFmpeg Fallback) =================
 pub struct FileJobReq {
     pub files: Vec<PathBuf>,
     pub lang_mode: String,
@@ -518,7 +627,7 @@ pub struct FileJobReq {
     pub hotwords: Vec<String>,
 }
 
-fn detect_language_file(path: &Path, models_dir: &Path) -> Result<String, String> {
+fn detect_language_file(path: &Path, shared: &AppShared) -> Result<String, String> {
     let mut pcm = Vec::with_capacity(16_000 * 45);
     let dummy_cancel = AtomicBool::new(false);
     let _ = decode::stream_audio_native(path, &dummy_cancel, |chunk| {
@@ -527,7 +636,8 @@ fn detect_language_file(path: &Path, models_dir: &Path) -> Result<String, String
         }
     });
     if pcm.is_empty() {
-        if let Ok(out) = sys_platform::silent_cmd("ffmpeg")
+        let ff = shared.ffmpeg_bin.to_string_lossy().to_string();
+        if let Ok(out) = sys_platform::silent_cmd(&ff)
             .args(["-v", "error", "-i"])
             .arg(path)
             .args(["-t", "45", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"])
@@ -541,8 +651,20 @@ fn detect_language_file(path: &Path, models_dir: &Path) -> Result<String, String
     if pcm.is_empty() {
         return Ok("fa".to_string());
     }
-    let lid_bytes = fs::read(models_dir.join("tinylid.bin")).map_err(|_| "مدل tinylid.bin نصب نشده است".to_string())?;
-    let vad_bytes = fs::read(models_dir.join("silero_vad.onnx")).map_err(|_| "مدل silero_vad.onnx نصب نشده است".to_string())?;
+    let lid_path = models::resolve_model_path(
+        &shared.models_dir,
+        shared.bundled_models_dir.as_deref(),
+        "tinylid.bin",
+    )
+    .ok_or("مدل tinylid.bin نصب نشده است")?;
+    let vad_path = models::resolve_model_path(
+        &shared.models_dir,
+        shared.bundled_models_dir.as_deref(),
+        "silero_vad.onnx",
+    )
+    .ok_or("مدل silero_vad.onnx نصب نشده است")?;
+    let lid_bytes = fs::read(lid_path).map_err(|e| e.to_string())?;
+    let vad_bytes = fs::read(vad_path).map_err(|e| e.to_string())?;
     let mut lid = tinyasr::lid::Model::from_bytes(&lid_bytes).map_err(|e| format!("tinylid: {e:?}"))?;
     lid.set_vad(&vad_bytes).map_err(|e| format!("vad: {e:?}"))?;
     Ok(lid.detect(&pcm, &["fa", "en"]).map(|(l, _)| l).unwrap_or_else(|| "fa".to_string()))
@@ -573,19 +695,24 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
 
     let detected = if req.lang_mode == "auto" {
         shared.file_state.lock().unwrap().phase = "تشخیص خودکار زبان...".to_string();
-        Some(detect_language_file(path, &shared.models_dir)?)
+        Some(detect_language_file(path, shared)?)
     } else {
         None
     };
 
     let (model_file, lang_code) = ModelPool::resolve_model_file(&req.lang_mode, detected.as_deref());
     let use_para = req.use_para && !req.diarize;
-    let models = shared.pool.load(&shared.models_dir, model_file, use_para)?;
+    let models = shared.pool.load_with_bundled(
+        &shared.models_dir,
+        shared.bundled_models_dir.as_deref(),
+        model_file,
+        use_para,
+    )?;
 
     let threshold = shared.config.lock().unwrap().diarize_threshold;
     let mut diarizer = if req.diarize {
         shared.file_state.lock().unwrap().phase = "بارگذاری مدل تشخیص گوینده...".to_string();
-        Some(build_diarizer(&shared.models_dir, threshold))
+        Some(build_diarizer(shared, threshold))
     } else {
         None
     };
@@ -593,7 +720,12 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
 
     {
         let mut st = shared.file_state.lock().unwrap();
-        st.active_lang = format!("{lang_code} ({model_file}){}", if has_diarizer { " + CAM++" } else { "" });
+        let tag = match &diarizer {
+            Some(d) if d.is_neural() => " + CAM++",
+            Some(_) => " + پایه",
+            None => "",
+        };
+        st.active_lang = format!("{lang_code} ({model_file}){tag}");
         st.phase = "در حال تبدیل صدا به متن...".to_string();
     }
 
@@ -673,7 +805,7 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
         st.rtf = pos / elapsed;
     };
 
-    // Try native Rust Symphonia decoder first; fallback to ffmpeg for exotic codecs
+    // Try pure-Rust Symphonia first; seamlessly fallback to bundled FFmpeg (Opus/OGG Telegram voices, AVI, MOV, etc.)
     let native_res = decode::stream_audio_native(path, &shared.file_cancel, |chunk| {
         if has_diarizer {
             ring.extend(chunk.iter().copied());
@@ -691,7 +823,8 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
     });
 
     if native_res.is_err() && !shared.file_cancel.load(Ordering::Relaxed) {
-        let mut child = sys_platform::silent_cmd("ffmpeg")
+        let ff = shared.ffmpeg_bin.to_string_lossy().to_string();
+        let mut child = sys_platform::silent_cmd(&ff)
             .args(["-v", "error", "-i"])
             .arg(path)
             .args(["-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"])
@@ -858,7 +991,12 @@ pub fn get_config(state: tauri::State<'_, Arc<AppShared>>) -> serde_json::Value 
 }
 
 #[tauri::command]
-pub fn save_config(state: tauri::State<'_, Arc<AppShared>>, mut new_cfg: AppConfig) -> Result<(), String> {
+pub fn save_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppShared>>,
+    mut new_cfg: AppConfig,
+) -> Result<(), String> {
+    let _ = &app;
     new_cfg.diarize_threshold = new_cfg.diarize_threshold.clamp(0.30, 0.80);
     let pos_changed = {
         let old = state.config.lock().unwrap();
@@ -880,17 +1018,27 @@ pub fn save_config(state: tauri::State<'_, Arc<AppShared>>, mut new_cfg: AppConf
     if pos_changed {
         state.hud_pos_gen.fetch_add(1, Ordering::Relaxed);
     }
+    #[cfg(target_os = "macos")]
+    {
+        sync_macos_hotkey(&app, &state);
+        let active = state.live_state.lock().unwrap().running;
+        sync_macos_hud_visibility(&state, active);
+    }
     Ok(())
 }
 
 #[tauri::command]
-pub fn set_hotkey_paused(state: tauri::State<'_, Arc<AppShared>>, paused: bool) {
+pub fn set_hotkey_paused(app: tauri::AppHandle, state: tauri::State<'_, Arc<AppShared>>, paused: bool) {
+    let _ = &app;
     state.hotkey_paused.store(paused, Ordering::Relaxed);
     state.hotkey_gen.fetch_add(1, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    sync_macos_hotkey(&app, &state);
 }
 
 #[tauri::command]
-pub fn reset_hud_pos(state: tauri::State<'_, Arc<AppShared>>) {
+pub fn reset_hud_pos(app: tauri::AppHandle, state: tauri::State<'_, Arc<AppShared>>) {
+    let _ = &app;
     {
         let mut c = state.config.lock().unwrap();
         c.hud_x = None;
@@ -898,6 +1046,27 @@ pub fn reset_hud_pos(state: tauri::State<'_, Arc<AppShared>>) {
         let _ = c.save(&state.config_path);
     }
     state.hud_pos_gen.fetch_add(1, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        if let Some(w) = app.get_webview_window("hud") {
+            let _ = w.center();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_hud_state(state: tauri::State<'_, Arc<AppShared>>) -> serde_json::Value {
+    let live = sys_platform::get_hud_live();
+    let cfg = state.config.lock().unwrap();
+    serde_json::json!({
+        "active": live.active,
+        "mode_kind": live.mode_kind,
+        "title": live.title,
+        "level": live.level,
+        "dark": cfg.theme == "dark",
+        "ready_lang": cfg.dictation_lang
+    })
 }
 
 pub fn toggle_dictation_core(shared: &Arc<AppShared>, check_enabled: bool) -> Result<bool, String> {
@@ -1099,7 +1268,7 @@ pub fn get_state(state: tauri::State<'_, Arc<AppShared>>, live_since: usize, fil
 
 #[tauri::command]
 pub fn list_models(state: tauri::State<'_, Arc<AppShared>>) -> serde_json::Value {
-    let items = models::list_status(&state.models_dir);
+    let items = models::list_status_with_bundled(&state.models_dir, state.bundled_models_dir.as_deref());
     let dl = state.model_dl.lock().unwrap();
     serde_json::json!({
         "models": items,

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>GreenVoiceHUD</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body {
+    width: 100%; height: 100%;
+    background: transparent;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  .wrap { width: 100%; height: 100%; padding: 2px 6px 6px 2px; }
+  .pill {
+    width: 100%; height: 100%;
+    border-radius: 999px;
+    border: 3px solid #111827;
+    box-shadow: 4px 4px 0 #111827;
+    background: #FFFFFF;
+    color: #111827;
+    display: flex; align-items: center; gap: 9px;
+    padding: 0 7px 0 12px;
+    transition: background 0.16s ease, color 0.16s ease;
+    cursor: move;
+  }
+  .pill.dark { background: #171E1A; color: #F3F4F6; border-color: #4ADE80; box-shadow: 4px 4px 0 #000000; }
+  .pill.dict { background: #22C55E; color: #052E16; }
+  .pill.dict.dark { background: #14241C; color: #F3F4F6; border-color: #4ADE80; }
+  .pill.live { background: #FACC15; color: #111827; }
+  .pill.live.dark { background: #181F1B; color: #F3F4F6; border-color: #FACC15; }
+
+  .grip {
+    display: grid; grid-template-columns: repeat(2, 3px); gap: 3px; opacity: 0.45;
+  }
+  .grip span { width: 3px; height: 3px; border-radius: 50%; background: currentColor; }
+
+  .dot {
+    width: 11px; height: 11px; border-radius: 50%;
+    border: 2px solid #111827; background: #22C55E; flex-shrink: 0;
+  }
+  .pill.dict .dot { background: #EF4444; animation: pulse 1s infinite; }
+  .pill.live .dot { background: #16A34A; animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.25); } }
+
+  .label {
+    font-size: 13px; font-weight: 800; flex: 1;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .eq { display: flex; align-items: center; gap: 3px; height: 22px; }
+  .eq i {
+    display: block; width: 3.5px; height: 5px; border-radius: 3px;
+    background: currentColor; opacity: 0.45; transition: height 0.08s ease;
+  }
+  .pill.dict .eq i, .pill.live .eq i { opacity: 1; }
+
+  .btn {
+    width: 31px; height: 31px; border-radius: 50%;
+    border: 2.5px solid #111827; background: #22C55E; color: #052E16;
+    display: grid; place-items: center; cursor: pointer; flex-shrink: 0;
+    transition: transform 0.08s;
+  }
+  .btn:hover { transform: scale(1.06); }
+  .btn.active { background: #EF4444; color: #FFFFFF; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="pill" id="pill" data-tauri-drag-region>
+    <div class="grip" data-tauri-drag-region><span></span><span></span><span></span><span></span><span></span><span></span></div>
+    <div class="dot" data-tauri-drag-region></div>
+    <div class="label" id="label" data-tauri-drag-region>Ready · FA</div>
+    <div class="eq" id="eq" data-tauri-drag-region><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <button class="btn" id="toggleBtn" title="Start / Stop">
+      <svg id="micIcon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+      <svg id="stopIcon" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" style="display:none;"><rect x="2" y="2" width="12" height="12" rx="2.5"/></svg>
+    </button>
+  </div>
+</div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const pill = document.getElementById('pill');
+  const label = document.getElementById('label');
+  const bars = Array.from(document.querySelectorAll('#eq i'));
+  const btn = document.getElementById('toggleBtn');
+  const micIcon = document.getElementById('micIcon');
+  const stopIcon = document.getElementById('stopIcon');
+  const weights = [0.46, 0.78, 0.96, 1.0, 0.88, 0.70, 0.44];
+  let phase = 0;
+
+  btn.addEventListener('mousedown', e => e.stopPropagation());
+  btn.addEventListener('click', async e => {
+    e.stopPropagation();
+    try { await invoke('toggle_dictation'); } catch (_) {}
+  });
+
+  setInterval(async () => {
+    try {
+      const s = await invoke('get_hud_state');
+      pill.className = 'pill' + (s.dark ? ' dark' : '') + (s.active ? (s.mode_kind === 0 ? ' dict' : ' live') : '');
+      label.textContent = s.active ? s.title : ('Ready · ' + (s.ready_lang || 'fa').toUpperCase());
+      btn.classList.toggle('active', !!s.active);
+      micIcon.style.display = s.active ? 'none' : 'block';
+      stopIcon.style.display = s.active ? 'block' : 'none';
+
+      phase += 0.35;
+      const lvl = Math.max(6, Math.min(100, s.level || 0));
+      bars.forEach((b, i) => {
+        if (s.active) {
+          const w = (Math.sin(phase + i * 0.9) * 0.5 + 0.5) * 0.45 + 0.55;
+          const h = Math.max(4, Math.min(22, 4 + (lvl / 100) * 18 * weights[i] * w));
+          b.style.height = h.toFixed(1) + 'px';
+        } else {
+          b.style.height = '4.5px';
+        }
+      });
+    } catch (_) {}
+  }, 60);
+</script>
+</body>
+</html>

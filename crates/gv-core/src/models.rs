@@ -2,7 +2,7 @@ use flate2::read::GzDecoder;
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[cfg(windows)]
@@ -24,6 +24,7 @@ pub struct ModelSpec {
 pub struct ModelStatus {
     pub spec: ModelSpec,
     pub installed: bool,
+    pub bundled: bool,
     pub size_mb: f64,
 }
 
@@ -104,19 +105,47 @@ pub fn find_spec(id: &str) -> Option<&'static ModelSpec> {
     CATALOG.iter().find(|m| m.id == id)
 }
 
+pub fn resolve_model_path(user_dir: &Path, bundled_dir: Option<&Path>, filename: &str) -> Option<PathBuf> {
+    let up = user_dir.join(filename);
+    if fs::metadata(&up).is_ok_and(|m| m.len() > 10_000) {
+        return Some(up);
+    }
+    if let Some(bd) = bundled_dir {
+        let bp = bd.join(filename);
+        if fs::metadata(&bp).is_ok_and(|m| m.len() > 10_000) {
+            return Some(bp);
+        }
+    }
+    None
+}
+
 pub fn list_status(models_dir: &Path) -> Vec<ModelStatus> {
+    list_status_with_bundled(models_dir, None)
+}
+
+pub fn list_status_with_bundled(user_dir: &Path, bundled_dir: Option<&Path>) -> Vec<ModelStatus> {
     CATALOG
         .iter()
         .map(|spec| {
-            let p = models_dir.join(spec.filename);
-            let meta = fs::metadata(&p).ok();
-            let installed = meta.as_ref().is_some_and(|m| m.len() > 10_000);
-            let size_mb = meta
-                .map(|m| (m.len() as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0)
-                .unwrap_or(0.0);
+            let up = user_dir.join(spec.filename);
+            let u_meta = fs::metadata(&up).ok().filter(|m| m.len() > 10_000);
+            let b_meta = bundled_dir
+                .and_then(|bd| fs::metadata(bd.join(spec.filename)).ok())
+                .filter(|m| m.len() > 10_000);
+
+            let (installed, bundled, size_bytes) = if let Some(m) = u_meta {
+                (true, false, m.len())
+            } else if let Some(m) = b_meta {
+                (true, true, m.len())
+            } else {
+                (false, false, 0)
+            };
+
+            let size_mb = (size_bytes as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0;
             ModelStatus {
                 spec: spec.clone(),
                 installed,
+                bundled,
                 size_mb,
             }
         })

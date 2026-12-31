@@ -1143,3 +1143,53 @@ pub fn open_file_default(path: &str) {
     #[cfg(target_os = "macos")]
     let _ = Command::new("open").arg(path).spawn();
 }
+pub fn get_hud_live() -> HudLiveState {
+    hud_live_lock().lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+pub fn to_tauri_shortcut(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() || s == "off" || s == "none" {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for p in s.split('+').map(|x| x.trim()).filter(|x| !x.is_empty()) {
+        let mapped = match p {
+            "ctrl" | "control" => "Control".to_string(),
+            "alt" => "Alt".to_string(),
+            "shift" => "Shift".to_string(),
+            "win" | "meta" | "super" | "cmd" => "Super".to_string(),
+            "space" => "Space".to_string(),
+            "tab" => "Tab".to_string(),
+            "enter" | "return" => "Enter".to_string(),
+            "backspace" => "Backspace".to_string(),
+            "insert" | "ins" => "Insert".to_string(),
+            "delete" | "del" => "Delete".to_string(),
+            "home" => "Home".to_string(),
+            "end" => "End".to_string(),
+            "pageup" | "pgup" => "PageUp".to_string(),
+            "pagedown" | "pgdn" => "PageDown".to_string(),
+            "up" | "arrowup" => "ArrowUp".to_string(),
+            "down" | "arrowdown" => "ArrowDown".to_string(),
+            "left" | "arrowleft" => "ArrowLeft".to_string(),
+            "right" | "arrowright" => "ArrowRight".to_string(),
+            "backquote" | "`" => "Backquote".to_string(),
+            "minus" | "-" => "Minus".to_string(),
+            "equal" | "=" => "Equal".to_string(),
+            "bracketleft" | "[" => "BracketLeft".to_string(),
+            "bracketright" | "]" => "BracketRight".to_string(),
+            "semicolon" | ";" => "Semicolon".to_string(),
+            "quote" | "'" => "Quote".to_string(),
+            "comma" | "," => "Comma".to_string(),
+            "period" | "." => "Period".to_string(),
+            "slash" | "/" => "Slash".to_string(),
+            "backslash" | "\\" => "Backslash".to_string(),
+            "pause" => "Pause".to_string(),
+            k if k.starts_with('f') && k.len() <= 3 => k.to_ascii_uppercase(),
+            k if k.len() == 1 => k.to_ascii_uppercase(),
+            other => other.to_string(),
+        };
+        parts.push(mapped);
+    }
+    if parts.is_empty() { None } else { Some(parts.join("+")) }
+}

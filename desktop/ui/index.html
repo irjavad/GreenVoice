@@ -281,7 +281,7 @@
       <img class="brand-logo" src="logo.png" alt="Green Voice Logo">
       <div>
         <h1>Green Voice</h1>
-        <span class="ver">v4.0 · TAURI NATIVE</span>
+        <span class="ver">v4.1 · ALL-IN-ONE OFFLINE</span>
       </div>
     </div>
 
@@ -1140,7 +1140,7 @@
       div.className = 'row-card';
       const isDl = data.downloading_id === item.spec.id;
       const badge = item.installed
-        ? `<span class="pill" style="background:var(--green);color:var(--green-ink);">نصب شده (${item.size_mb} MB)</span>`
+        ? `<span class="pill" style="background:var(--green);color:var(--green-ink);">${item.bundled ? "داخلی (آماده)" : "نصب شده"} (${item.size_mb} MB)</span>`
         : `<span class="pill">~${item.spec.approx_mb} MB</span>`;
       div.innerHTML = `<div class="row-main"><strong>${escHtml(item.spec.title)}</strong><div class="row-meta mono">${escHtml(item.spec.filename)}</div></div>`;
       const right = document.createElement('div');

@@ -18,3 +18,5 @@ config.json
 *.exe
 .DS_Store
 Thumbs.db
+desktop/src-tauri/resources/models/*
+desktop/src-tauri/resources/bin/*

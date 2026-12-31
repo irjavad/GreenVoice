@@ -1,6 +1,7 @@
 use std::f32::consts::PI;
+use std::path::Path;
+use tract_onnx::prelude::*;
 
-/// Pluggable neural speaker embedding backend (ONNX Runtime on Windows/macOS/Android)
 pub trait SpeakerEmbedder: Send {
     fn embed(&mut self, pcm_16k: &[f32]) -> Option<Vec<f32>>;
 }
@@ -15,7 +16,6 @@ pub fn compute_fbank_80(pcm: &[f32]) -> (usize, Vec<f32>) {
         pcm.to_vec()
     };
 
-    // Pre-emphasis (0.97)
     for i in (1..padded.len()).rev() {
         padded[i] -= 0.97 * padded[i - 1];
     }
@@ -74,7 +74,6 @@ pub fn compute_fbank_80(pcm: &[f32]) -> (usize, Vec<f32>) {
         }
     }
 
-    // CMVN (per-bin mean normalization)
     for m in 0..n_mels {
         let mut mean = 0.0f32;
         for f in 0..n_frames {
@@ -168,6 +167,10 @@ impl Diarizer {
         }
     }
 
+    pub fn is_neural(&self) -> bool {
+        self.embedder.is_some()
+    }
+
     pub fn identify(&mut self, pcm: &[f32]) -> usize {
         if pcm.len() < 5600 {
             if let Some(prev) = self.last_speaker {
@@ -228,8 +231,6 @@ impl Diarizer {
         spk
     }
 }
-use std::path::Path;
-use tract_onnx::prelude::*;
 
 type CampPlan = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
 
@@ -244,29 +245,38 @@ impl TractCampPlus {
         if !model_path.exists() {
             return Err("مدل campplus.onnx نصب نشده است".to_string());
         }
-        let typed = tract_onnx::onnx()
-            .model_for_path(model_path)
-            .map_err(|e| format!("خطا در خواندن ONNX: {e}"))?
-            .into_typed()
-            .map_err(|e| format!("خطا در تحلیل مدل گوینده: {e}"))?;
-        let channels_last = typed
-            .input_fact(0)
-            .ok()
-            .map(|f| f.shape.rank() == 3 && f.shape[2].to_i64().ok() == Some(80))
-            .unwrap_or(true);
-        let model = typed
-            .into_optimized()
-            .map_err(|e| format!("خطا در بهینه‌سازی مدل گوینده: {e}"))?
-            .into_runnable()
-            .map_err(|e| format!("خطا در آماده‌سازی مدل گوینده: {e}"))?;
-        Ok(Self { model, channels_last })
+        // Try dynamic time axis (1, T, 80) first, then fallback to (1, 80, T)
+        for &channels_last in &[true, false] {
+            if let Ok(mut raw) = tract_onnx::onnx().model_for_path(model_path) {
+                let t_sym = raw.symbols.sym("T");
+                let shape = if channels_last {
+                    tvec!(TDim::Val(1), TDim::Sym(t_sym), TDim::Val(80))
+                } else {
+                    tvec!(TDim::Val(1), TDim::Val(80), TDim::Sym(t_sym))
+                };
+                if raw
+                    .set_input_fact(0, InferenceFact::dt_shape(f32::datum_type(), shape))
+                    .is_ok()
+                {
+                    if let Ok(opt) = raw.into_optimized() {
+                        if let Ok(runnable) = opt.into_runnable() {
+                            return Ok(Self {
+                                model: runnable,
+                                channels_last,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Err("بارگذاری مدل عصبی CAM++ با tract-onnx ناموفق بود".to_string())
     }
 }
 
 impl SpeakerEmbedder for TractCampPlus {
     fn embed(&mut self, pcm_16k: &[f32]) -> Option<Vec<f32>> {
         let (n_frames, feats) = compute_fbank_80(pcm_16k);
-        if n_frames == 0 {
+        if n_frames < 10 {
             return None;
         }
         let tensor: Tensor = if self.channels_last {
@@ -294,5 +304,26 @@ impl SpeakerEmbedder for TractCampPlus {
             }
         }
         Some(emb)
+    }
+}
+
+#[cfg(test)]
+mod camp_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn campplus_real_model_inference() {
+        let p = std::env::var("CAMPPLUS_PATH")
+            .unwrap_or_else(|_| "desktop/src-tauri/resources/models/campplus.onnx".to_string());
+        let path = Path::new(&p);
+        assert!(path.exists(), "campplus.onnx not found at {}", path.display());
+        let mut embedder = TractCampPlus::load(path).expect("Failed to load CAM++ in tract-onnx");
+        let pcm: Vec<f32> = (0..32000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+        let emb = embedder.embed(&pcm).expect("Inference returned None");
+        assert!(emb.len() >= 128, "Unexpected embedding dim: {}", emb.len());
+        let norm: f32 = emb.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-3, "Embedding not unit-normalized: {}", norm);
+        println!("CAM++ pure-Rust verified! dim={}, norm={:.4}", emb.len(), norm);
     }
 }

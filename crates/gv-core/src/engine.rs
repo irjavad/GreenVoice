@@ -1,3 +1,4 @@
+use crate::models::resolve_model_path;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -26,6 +27,16 @@ impl ModelPool {
     }
 
     pub fn load(&self, models_dir: &Path, model_file: &str, use_para: bool) -> Result<Arc<tinyasr::Models>, String> {
+        self.load_with_bundled(models_dir, None, model_file, use_para)
+    }
+
+    pub fn load_with_bundled(
+        &self,
+        user_dir: &Path,
+        bundled_dir: Option<&Path>,
+        model_file: &str,
+        use_para: bool,
+    ) -> Result<Arc<tinyasr::Models>, String> {
         let key = format!("{model_file}|{use_para}");
         {
             let guard = self.cache.lock().unwrap();
@@ -35,21 +46,18 @@ impl ModelPool {
                 }
             }
         }
-        let asr_path = models_dir.join(model_file);
-        let vad_path = models_dir.join("silero_vad.onnx");
-        let para_path = models_dir.join("tinypar.tpar");
-
-        if !asr_path.exists() {
-            return Err(format!("فایل مدل {model_file} پیدا نشد؛ ابتدا از بخش مدیریت مدل‌ها آن را دانلود کنید."));
-        }
-        if !vad_path.exists() {
-            return Err("فایل silero_vad.onnx پیدا نشد؛ ابتدا از بخش مدیریت مدل‌ها آن را دانلود کنید.".to_string());
-        }
+        let asr_path = resolve_model_path(user_dir, bundled_dir, model_file)
+            .ok_or_else(|| format!("فایل مدل {model_file} پیدا نشد؛ از بخش مدیریت مدل‌ها آن را دانلود کنید."))?;
+        let vad_path = resolve_model_path(user_dir, bundled_dir, "silero_vad.onnx")
+            .ok_or_else(|| "فایل silero_vad.onnx پیدا نشد؛ از بخش مدیریت مدل‌ها آن را دانلود کنید.".to_string())?;
+        let para_path = resolve_model_path(user_dir, bundled_dir, "tinypar.tpar");
 
         let mut models = tinyasr::Models::load_file(&asr_path, &vad_path)
             .map_err(|e| format!("خطا در بارگذاری مدل {model_file}: {e}"))?;
-        if use_para && para_path.exists() {
-            let _ = models.set_para_file(Some(para_path.as_path()));
+        if use_para {
+            if let Some(ref pp) = para_path {
+                let _ = models.set_para_file(Some(pp.as_path()));
+            }
         }
         let threads = thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
         models.set_threads(threads);

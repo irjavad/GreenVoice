@@ -1,4 +1,4 @@
-name: Release Green Voice (Windows & macOS)
+name: Release Green Voice All-in-One (Windows & macOS)
 
 on:
   push:
@@ -16,10 +16,13 @@ jobs:
         include:
           - platform: windows-latest
             args: ''
+            arch: x64
           - platform: macos-latest
             args: '--target aarch64-apple-darwin'
+            arch: arm64
           - platform: macos-latest
             args: '--target x86_64-apple-darwin'
+            arch: x64
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -40,6 +43,74 @@ jobs:
         with:
           workspaces: '. -> target'
 
+      - name: Download & Bundle All 7 Offline Models
+        shell: bash
+        run: |
+          set -euo pipefail
+          MDIR="desktop/src-tauri/resources/models"
+          mkdir -p "$MDIR"
+          dl_gz() {
+            echo "Downloading $1..."
+            curl -sSL --retry 3 --fail "$2" -o "$MDIR/$1.gz"
+            gunzip -f "$MDIR/$1.gz"
+          }
+          dl_gz "silero_vad.onnx" "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz"
+          dl_gz "tinypar.tpar"    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinypar.tpar.gz"
+          dl_gz "tinylid.bin"     "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinylid.bin.gz"
+          dl_gz "fa.tzf"          "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/fa.tzf.gz"
+          dl_gz "en-fa.tzf"       "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-fa.tzf.gz"
+          dl_gz "en-ru-uk.tzf"    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-ru-uk.tzf.gz"
+          echo "Downloading campplus.onnx..."
+          curl -sSL --retry 3 --fail \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx" \
+            -o "$MDIR/campplus.onnx"
+          ls -lh "$MDIR"
+
+      - name: Verify Pure-Rust CAM++ Speaker Diarization
+        if: matrix.platform == 'windows-latest' || matrix.arch == 'arm64'
+        shell: bash
+        env:
+          CAMPPLUS_PATH: desktop/src-tauri/resources/models/campplus.onnx
+        run: |
+          cargo test -p gv-core campplus_real_model_inference -- --ignored --nocapture
+
+      - name: Bundle Static FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          BDIR="$GITHUB_WORKSPACE/desktop/src-tauri/resources/bin"
+          mkdir -p "$BDIR"
+          mkdir -p /tmp/ff_pkg && cd /tmp/ff_pkg
+          npm init -y >/dev/null 2>&1
+          npm_config_arch=${{ matrix.arch }} npm install --no-audit --no-fund ffmpeg-static
+          if [ "${{ matrix.platform }}" = "windows-latest" ]; then
+            cp node_modules/ffmpeg-static/ffmpeg.exe "$BDIR/ffmpeg.exe"
+          else
+            cp node_modules/ffmpeg-static/ffmpeg "$BDIR/ffmpeg"
+            chmod +x "$BDIR/ffmpeg"
+            file "$BDIR/ffmpeg"
+          fi
+          ls -lh "$BDIR"
+
+      - name: Compile macOS ScreenCaptureKit System Audio Helper
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BDIR="desktop/src-tauri/resources/bin"
+          mkdir -p "$BDIR"
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            TARGET="arm64-apple-macos13.0"
+          else
+            TARGET="x86_64-apple-macos13.0"
+          fi
+          swiftc -O -swift-version 5 -target "$TARGET" \
+            desktop/src-tauri/swift/gv_mac_audio.swift \
+            -framework ScreenCaptureKit -framework CoreMedia -framework Foundation \
+            -o "$BDIR/gv-sysaudio"
+          chmod +x "$BDIR/gv-sysaudio"
+          file "$BDIR/gv-sysaudio"
+
       - name: Install Tauri CLI
         working-directory: desktop
         run: npm install
@@ -48,15 +119,20 @@ jobs:
         working-directory: desktop
         run: npx tauri icon ../assets/logo.png
 
-      - name: Build and Publish Release
+      - name: Build and Publish All-in-One Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop
           tagName: v__VERSION__
-          releaseName: 'Green Voice v__VERSION__'
-          releaseBody: 'Offline, lightweight speech-to-text, live studio & system-wide dictation app.'
+          releaseName: 'Green Voice v__VERSION__ (All-in-One Offline)'
+          releaseBody: |
+            **100% Offline & Ready Out-of-the-Box** — includes all 7 models (`fa`, `en-fa`, `en`, `Silero VAD`, `TinyPar`, `TinyLID`, `3D-Speaker CAM++`) and built-in media decoder (`Symphonia` + bundled `FFmpeg`).
+
+            - **Windows (`x64-setup.exe`)**: Full live studio, WASAPI system audio, system-wide dictation, customizable hotkey, 60fps draggable pill HUD, System Tray.
+            - **macOS (`aarch64.dmg` / `x64.dmg`)**: Full live studio, native ScreenCaptureKit system audio (macOS 13+), global hotkey, draggable floating pill HUD, Menu Bar tray.
+            - Created by Javad · Telegram: https://t.me/GreenTunnel
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
