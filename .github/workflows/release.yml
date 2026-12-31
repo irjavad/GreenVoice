@@ -70,7 +70,7 @@ jobs:
         if: matrix.platform == 'windows-latest' || matrix.arch == 'arm64'
         shell: bash
         env:
-          CAMPPLUS_PATH: desktop/src-tauri/resources/models/campplus.onnx
+          CAMPPLUS_PATH: ${{ github.workspace }}/desktop/src-tauri/resources/models/campplus.onnx
         run: |
           cargo test -p gv-core campplus_real_model_inference -- --ignored --nocapture
 

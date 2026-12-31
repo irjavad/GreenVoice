@@ -245,31 +245,25 @@ impl TractCampPlus {
         if !model_path.exists() {
             return Err("مدل campplus.onnx نصب نشده است".to_string());
         }
-        // Try dynamic time axis (1, T, 80) first, then fallback to (1, 80, T)
+        let mut last_err = String::new();
         for &channels_last in &[true, false] {
-            if let Ok(mut raw) = tract_onnx::onnx().model_for_path(model_path) {
+            let res: TractResult<CampPlan> = (|| {
+                let mut raw = tract_onnx::onnx().model_for_path(model_path)?;
                 let t_sym = raw.symbols.sym("T");
                 let shape = if channels_last {
                     tvec!(TDim::Val(1), TDim::Sym(t_sym), TDim::Val(80))
                 } else {
                     tvec!(TDim::Val(1), TDim::Val(80), TDim::Sym(t_sym))
                 };
-                if raw
-                    .set_input_fact(0, InferenceFact::dt_shape(f32::datum_type(), shape))
-                    .is_ok()
-                {
-                    if let Ok(opt) = raw.into_optimized() {
-                        if let Ok(runnable) = opt.into_runnable() {
-                            return Ok(Self {
-                                model: runnable,
-                                channels_last,
-                            });
-                        }
-                    }
-                }
+                raw.set_input_fact(0, InferenceFact::dt_shape(f32::datum_type(), shape))?;
+                raw.into_optimized()?.into_runnable()
+            })();
+            match res {
+                Ok(model) => return Ok(Self { model, channels_last }),
+                Err(e) => last_err = format!("{e:?}"),
             }
         }
-        Err("بارگذاری مدل عصبی CAM++ با tract-onnx ناموفق بود".to_string())
+        Err(format!("بارگذاری مدل عصبی CAM++ با tract-onnx ناموفق بود: {last_err}"))
     }
 }
 
