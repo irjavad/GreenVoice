@@ -27,6 +27,7 @@ object ModelManager {
             File(dir, "fa.tzf").length() > 10_000
     }
 
+    @Synchronized
     fun ensureUnpacked(context: Context, onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }): File {
         val dir = modelsDir(context)
         val assetFiles = context.assets.list("models")?.toList().orEmpty()

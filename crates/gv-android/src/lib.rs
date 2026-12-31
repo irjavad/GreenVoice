@@ -25,6 +25,7 @@ enum LiveCmd {
 struct FileJobState {
     running: bool,
     done: bool,
+    cancelled: bool,
     phase: String,
     active_lang: String,
     progress: f64,
@@ -135,7 +136,6 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
     let want_diarize = diarize != 0;
     let thresh = threshold.clamp(0.30, 0.80);
 
-    // Stop any previous live session cleanly
     if let Some(old_tx) = rt().live_tx.lock().unwrap().take() {
         let (done_tx, done_rx) = mpsc::sync_channel(1);
         let _ = old_tx.send(LiveCmd::Finish(done_tx));
@@ -342,6 +342,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
     _cls: JClass<'local>,
     input_path: JString<'local>,
     is_raw_pcm_16k: jboolean,
+    cleanup_after: jboolean,
     lang_mode: JString<'local>,
     beam: jint,
     use_para: jboolean,
@@ -351,6 +352,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
 ) -> jstring {
     let path = PathBuf::from(jstr_to_string(&mut env, &input_path));
     let raw_pcm = is_raw_pcm_16k != 0;
+    let should_cleanup = cleanup_after != 0;
     let lang_str = jstr_to_string(&mut env, &lang_mode);
     let beam_usize = (beam.max(1) as usize).min(8);
     let want_para = use_para != 0;
@@ -413,12 +415,16 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                 None
             };
 
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+
             let (model_file, lang_code) = ModelPool::resolve_model_file(&lang_str, detected.as_deref());
             let effective_para = want_para && !want_diarize;
             let models = pool.load(&models_dir, model_file, effective_para)?;
 
             let mut diarizer = if want_diarize {
-                state.lock().unwrap().phase = "بارگذاری مدل تشخیص گوینده...".to_string();
+                state.lock().unwrap().phase = "آماده‌سازی مدل تشخیص گوینده...".to_string();
                 Some(build_diarizer(&models_dir, thresh))
             } else {
                 None
@@ -433,7 +439,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                     None => "",
                 };
                 st.active_lang = format!("{lang_code} ({model_file}){tag}");
-                st.phase = "در حال تبدیل صدا به متن...".to_string();
+                st.phase = "در حال تبدیل گفتار به متن...".to_string();
             }
 
             let mut tx = tinyasr::Transcription::new(&models, lang_code, beam_usize)
@@ -448,6 +454,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
             let mut last_spk: usize = 0;
             let mut all_words: Vec<(Option<usize>, tinyasr::Word)> = Vec::new();
             let started = Instant::now();
+            let mut samples_fed: u64 = 0;
 
             let mut emit_piece = |words: Vec<tinyasr::Word>, ring: &VecDeque<f32>, ring_start: u64, pos: f64| {
                 let mut piece = String::new();
@@ -472,7 +479,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                     all_words.push((spk_opt, w));
                 }
                 let elapsed = started.elapsed().as_secs_f64().max(0.05);
-                let pct = if dur > 0.0 { (pos / dur * 100.0).min(99.9) } else { 0.0 };
+                let pct = if dur > 0.0 { (pos / dur * 100.0).min(99.5) } else { 0.0 };
 
                 let mut st = state.lock().unwrap();
                 if !prefix.is_empty() {
@@ -522,6 +529,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                         pcm_buf.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
                     }
                     if !pcm_buf.is_empty() {
+                        samples_fed += pcm_buf.len() as u64;
                         if has_diarizer {
                             ring.extend(pcm_buf.iter().copied());
                             if ring.len() > 640_000 {
@@ -531,14 +539,26 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                             }
                         }
                         tx.push(&pcm_buf);
+                        let mut emitted = false;
                         while let Some(words) = tx.next() {
+                            emitted = true;
                             let pos = tx.position() as f64;
                             emit_piece(words, &ring, ring_start, pos);
+                        }
+                        // Keep progress bar moving smoothly even during silence/music segments
+                        if !emitted && dur > 0.0 {
+                            let pos = (samples_fed as f64 / 16000.0).min(dur);
+                            let elapsed = started.elapsed().as_secs_f64().max(0.05);
+                            let mut st = state.lock().unwrap();
+                            st.pos_sec = pos;
+                            st.progress = (pos / dur * 100.0).min(99.0);
+                            st.rtf = pos / elapsed;
                         }
                     }
                 }
             } else {
                 decode::stream_audio_native(&path, &cancel, |chunk| {
+                    samples_fed += chunk.len() as u64;
                     if has_diarizer {
                         ring.extend(chunk.iter().copied());
                         if ring.len() > 640_000 {
@@ -548,9 +568,19 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                         }
                     }
                     tx.push(chunk);
+                    let mut emitted = false;
                     while let Some(words) = tx.next() {
+                        emitted = true;
                         let pos = tx.position() as f64;
                         emit_piece(words, &ring, ring_start, pos);
+                    }
+                    if !emitted && dur > 0.0 {
+                        let pos = (samples_fed as f64 / 16000.0).min(dur);
+                        let elapsed = started.elapsed().as_secs_f64().max(0.05);
+                        let mut st = state.lock().unwrap();
+                        st.pos_sec = pos;
+                        st.progress = (pos / dur * 100.0).min(99.0);
+                        st.rtf = pos / elapsed;
                     }
                 })?;
             }
@@ -567,19 +597,28 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
             let elapsed = started.elapsed().as_secs_f64().max(0.05);
             let mut st = state.lock().unwrap();
             st.pos_sec = dur.max(tx.position() as f64);
-            st.progress = 100.0;
+            if !cancel.load(Ordering::Relaxed) {
+                st.progress = 100.0;
+            }
             st.rtf = st.pos_sec / elapsed;
             st.srt = srt;
             Ok(())
         })();
 
+        // Always remove temporary decoded cache file to keep phone storage clean
+        if should_cleanup {
+            let _ = fs::remove_file(&path);
+        }
+
+        let was_cancelled = cancel.load(Ordering::Relaxed);
         let mut st = state.lock().unwrap();
         st.running = false;
+        st.cancelled = was_cancelled;
         if let Err(e) = run_res {
             st.error = e;
             st.phase = "خطا".to_string();
         } else {
-            st.done = !cancel.load(Ordering::Relaxed);
+            st.done = !was_cancelled;
             st.phase = if st.done { "تکمیل شد" } else { "متوقف شد" }.to_string();
         }
     });
@@ -596,14 +635,23 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeCancelFile
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeGetFileState<'local>(
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeGetFileStateDelta<'local>(
     env: JNIEnv<'local>,
     _cls: JClass<'local>,
+    since_bytes: jint,
 ) -> jstring {
     let st = rt().file_state.lock().unwrap();
+    let total_len = st.transcript.len();
+    let idx = (since_bytes.max(0) as usize).min(total_len);
+    let delta = if st.transcript.is_char_boundary(idx) {
+        &st.transcript[idx..]
+    } else {
+        ""
+    };
     let json = serde_json::json!({
         "running": st.running,
         "done": st.done,
+        "cancelled": st.cancelled,
         "phase": st.phase,
         "active_lang": st.active_lang,
         "progress": st.progress,
@@ -611,9 +659,19 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeGetFileSta
         "dur_sec": st.dur_sec,
         "rtf": st.rtf,
         "error": st.error,
-        "transcript": st.transcript,
-        "srt": st.srt
+        "total_len": total_len,
+        "delta": delta,
+        "has_srt": !st.srt.is_empty()
     })
     .to_string();
     to_jstring(&env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeGetFileSrt<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let st = rt().file_state.lock().unwrap();
+    to_jstring(&env, &st.srt)
 }

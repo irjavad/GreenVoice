@@ -22,6 +22,7 @@ object NativeEngine {
     external fun nativeStartFileJob(
         inputPath: String,
         isRawPcm16k: Boolean,
+        cleanupAfter: Boolean,
         langMode: String,
         beam: Int,
         usePara: Boolean,
@@ -31,5 +32,6 @@ object NativeEngine {
     ): String
 
     external fun nativeCancelFileJob()
-    external fun nativeGetFileState(): String
+    external fun nativeGetFileStateDelta(sinceBytes: Int): String
+    external fun nativeGetFileSrt(): String
 }
