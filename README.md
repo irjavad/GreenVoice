@@ -33,3 +33,7 @@ GreenVoice/
 ## License
 
 Licensed under the **Apache License 2.0**. Speech recognition engine and models are based on [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) and [3D-Speaker CAM++](https://github.com/k2-fsa/sherpa-onnx).
+
+---
+
+**Created by Javad** — Telegram Channel: [GreenTunnel](https://t.me/GreenTunnel)

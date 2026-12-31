@@ -1,0 +1,1323 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Green Voice — استودیو آفلاین صدا به متن</title>
+<style>
+  :root {
+    --bg: #F4F1EA;
+    --card: #FFFFFF;
+    --card-alt: #ECFDF5;
+    --text: #111827;
+    --muted: #4B5563;
+    --border: #111827;
+    --shadow: #111827;
+    --green: #22C55E;
+    --green-dark: #16A34A;
+    --green-ink: #052E16;
+    --yellow: #FACC15;
+    --red: #F87171;
+    --blue: #93C5FD;
+    --input-bg: #FAFAFA;
+  }
+  [data-theme="dark"] {
+    --bg: #0E1210;
+    --card: #171E1A;
+    --card-alt: #12291D;
+    --text: #F3F4F6;
+    --muted: #9CA3AF;
+    --border: #4ADE80;
+    --shadow: #000000;
+    --green: #22C55E;
+    --green-dark: #4ADE80;
+    --green-ink: #052E16;
+    --yellow: #FDE047;
+    --red: #FB7185;
+    --blue: #60A5FA;
+    --input-bg: #101613;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Vazirmatn', 'IRANSans', 'Segoe UI', Tahoma, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    background-image: radial-gradient(var(--muted) 0.55px, transparent 0.55px);
+    background-size: 22px 22px;
+  }
+
+  .app-shell {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 16px;
+    display: grid;
+    grid-template-columns: 260px 1fr;
+    gap: 16px;
+    min-height: 100vh;
+  }
+  @media (max-width: 960px) { .app-shell { grid-template-columns: 1fr; } }
+
+  .neo {
+    background: var(--card);
+    border: 3px solid var(--border);
+    box-shadow: 6px 6px 0 var(--shadow);
+    border-radius: 12px;
+  }
+
+  .sidebar {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    height: fit-content;
+    position: sticky;
+    top: 16px;
+  }
+  .brand-row { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; border-bottom: 2.5px solid var(--border); }
+  .brand-logo { width: 54px; height: 54px; border-radius: 10px; object-fit: contain; flex-shrink: 0; }
+  .brand-row h1 { font-size: 19px; font-weight: 900; line-height: 1.2; }
+  .brand-row .ver {
+    display: inline-block; margin-top: 4px;
+    font-size: 10.5px; font-weight: 800; padding: 2px 7px;
+    border: 2px solid var(--border); border-radius: 6px;
+    background: var(--yellow); color: #111827;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+
+  .nav-list { display: flex; flex-direction: column; gap: 9px; }
+  .nav-item {
+    width: 100%; text-align: right; font-family: inherit; cursor: pointer;
+    padding: 11px 12px; border: 2.5px solid var(--border); border-radius: 9px;
+    background: var(--input-bg); color: var(--text);
+    box-shadow: 3px 3px 0 var(--shadow); transition: all 0.1s;
+  }
+  .nav-item:hover { transform: translate(-1px, -1px); }
+  .nav-item.active { background: var(--green); color: var(--green-ink); box-shadow: 4px 4px 0 var(--shadow); }
+  .nav-item strong { display: block; font-size: 13.5px; font-weight: 900; }
+  .nav-item small { display: block; font-size: 11px; opacity: 0.82; margin-top: 2px; font-weight: 600; }
+
+  .sidebar-footer {
+    margin-top: 6px; padding-top: 12px; border-top: 2.5px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .mini-info {
+    font-size: 11.5px; font-weight: 700; padding: 8px 10px;
+    border: 2px solid var(--border); border-radius: 8px;
+    background: var(--card-alt); line-height: 1.6;
+  }
+
+  .main-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .status-banner {
+    padding: 12px 16px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+  }
+  .banner-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .mode-chip {
+    display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px;
+    border: 2.5px solid var(--border); border-radius: 8px;
+    font-size: 13px; font-weight: 900; background: var(--input-bg);
+  }
+  .mode-chip.dictation { background: var(--green); color: var(--green-ink); }
+  .mode-chip.live { background: var(--yellow); color: #111827; }
+  .mode-chip.file { background: var(--blue); color: #111827; }
+  .mode-chip.err { background: var(--red); color: #111827; }
+
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); border: 2px solid var(--border); }
+  .dot.pulse { background: #EF4444; animation: pulse 0.9s infinite; }
+  @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.35); } }
+
+  .pill {
+    font-size: 11.5px; font-weight: 800; padding: 4px 9px;
+    border: 2px solid var(--border); border-radius: 7px;
+    background: var(--card-alt); font-family: ui-monospace, Consolas, monospace;
+  }
+
+  .btn {
+    font-family: inherit; font-weight: 800; font-size: 13px; padding: 9px 14px;
+    border: 2.5px solid var(--border); box-shadow: 3.5px 3.5px 0 var(--shadow);
+    border-radius: 8px; cursor: pointer; background: var(--card); color: var(--text);
+    transition: transform 0.08s, box-shadow 0.08s;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .btn:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: 4.5px 4.5px 0 var(--shadow); }
+  .btn:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--green); color: var(--green-ink); }
+  .btn-yellow { background: var(--yellow); color: #111827; }
+  .btn-danger { background: var(--red); color: #111827; }
+    .btn-tg {
+    background: #229ED9; color: #FFFFFF; width: 100%;
+    text-decoration: none;
+  }
+  .btn-tg:hover { background: #1E8EC4; }
+  .creator-tag {
+    text-align: center; font-size: 11px; font-weight: 800;
+    color: var(--muted); padding-top: 2px;
+    font-family: ui-monospace, Consolas, monospace; direction: ltr;
+  }
+  .btn-sm { padding: 6px 10px; font-size: 12px; box-shadow: 2.5px 2.5px 0 var(--shadow); }
+
+  .page { display: flex; flex-direction: column; gap: 16px; }
+  .hidden { display: none !important; }
+
+  .page-intro {
+    padding: 13px 16px; background: var(--card-alt);
+    border: 2.5px solid var(--border); border-radius: 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .page-intro h2 { font-size: 16px; font-weight: 900; }
+  .page-intro p { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.6; }
+
+  .two-col { display: grid; grid-template-columns: 370px 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 1060px) { .two-col { grid-template-columns: 1fr; } }
+
+  .panel { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .sec-head { font-size: 12.5px; font-weight: 900; display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+
+  .seg-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .seg-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .seg {
+    padding: 8px 6px; text-align: center; font-family: inherit;
+    font-weight: 800; font-size: 12px; border: 2.5px solid var(--border); border-radius: 8px;
+    background: var(--input-bg); color: var(--text); cursor: pointer; box-shadow: 2px 2px 0 var(--shadow);
+  }
+  .seg.active { background: var(--green); color: var(--green-ink); box-shadow: 3px 3px 0 var(--shadow); }
+  .seg small { display: block; font-size: 10px; opacity: 0.8; font-weight: 600; margin-top: 2px; }
+
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border: 2.5px solid var(--border); border-radius: 9px; background: var(--input-bg);
+  }
+  .toggle-row strong { font-size: 13px; display: block; }
+  .toggle-row small { font-size: 11px; color: var(--muted); display: block; margin-top: 2px; }
+  .switch { position: relative; width: 52px; height: 28px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; cursor: pointer;
+    background: var(--card); border: 2.5px solid var(--border); border-radius: 20px; transition: 0.15s;
+  }
+  .slider:before {
+    content: ""; position: absolute; width: 18px; height: 18px;
+    left: 3px; top: 2.5px; background: var(--border); border-radius: 50%; transition: 0.15s;
+  }
+  .switch input:checked + .slider { background: var(--green); }
+  .switch input:checked + .slider:before { transform: translateX(22px); background: var(--green-ink); }
+
+  input[type="text"], select {
+    width: 100%; padding: 8px 10px; border: 2.5px solid var(--border); border-radius: 8px;
+    background: var(--input-bg); color: var(--text); font-family: inherit; font-size: 12.5px; font-weight: 700;
+  }
+  input[type="range"] { width: 100%; accent-color: var(--green); }
+
+  .checks { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chk {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+    border: 2px solid var(--border); border-radius: 7px; background: var(--input-bg); font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .chk input { accent-color: var(--green); width: 15px; height: 15px; }
+
+  .vu-card {
+    padding: 12px 14px; background: var(--card-alt);
+    border: 2.5px solid var(--border); border-radius: 9px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .bar-track { width: 100%; height: 18px; background: var(--input-bg); border: 2.5px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .bar-fill {
+    height: 100%; width: 0%;
+    background: repeating-linear-gradient(-45deg, var(--green), var(--green) 10px, var(--green-dark) 10px, var(--green-dark) 20px);
+    transition: width 0.14s ease;
+  }
+  .stats-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12px; font-weight: 800; }
+  .mono { font-family: ui-monospace, Consolas, monospace; direction: ltr; display: inline-block; }
+
+  .partial-box {
+    min-height: 48px; padding: 10px 12px; border: 2.5px dashed var(--border); border-radius: 8px;
+    background: var(--card-alt); font-size: 14px; line-height: 1.8; color: var(--muted);
+  }
+  .partial-box strong { color: var(--text); }
+
+  textarea.out-area {
+    width: 100%; min-height: 330px; padding: 14px; border: 2.5px solid var(--border); border-radius: 9px;
+    background: var(--input-bg); color: var(--text); font-family: inherit; font-size: 15px; line-height: 2; resize: vertical;
+  }
+
+  .dropzone {
+    border: 3px dashed var(--border); background: var(--card-alt);
+    border-radius: 10px; padding: 16px 12px; text-align: center;
+  }
+  .dropzone p { font-size: 11.5px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+
+  .list-scroll { display: flex; flex-direction: column; gap: 7px; max-height: 320px; overflow-y: auto; }
+  .row-card {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 11px; background: var(--input-bg); border: 2px solid var(--border); border-radius: 8px; font-size: 12.5px;
+  }
+  .row-main { flex: 1; min-width: 0; }
+  .row-main p { line-height: 1.7; word-break: break-word; }
+  .row-meta { font-size: 11px; color: var(--muted); margin-top: 2px; font-weight: 700; }
+
+  .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .tag-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px;
+    border: 2px solid var(--border); border-radius: 7px; background: var(--card-alt); font-size: 12px; font-weight: 800;
+  }
+  .tag-chip button { border: none; background: transparent; color: var(--red); font-weight: 900; cursor: pointer; font-size: 14px; }
+
+  .toast {
+    position: fixed; bottom: 20px; left: 20px; z-index: 999;
+    padding: 10px 16px; font-size: 13px; font-weight: 900;
+    background: var(--yellow); color: #111827;
+    border: 3px solid #111827; box-shadow: 4px 4px 0 #111827; border-radius: 8px;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <aside class="neo sidebar">
+    <div class="brand-row">
+      <img class="brand-logo" src="logo.png" alt="Green Voice Logo">
+      <div>
+        <h1>Green Voice</h1>
+        <span class="ver">v4.0 · TAURI NATIVE</span>
+      </div>
+    </div>
+
+    <nav class="nav-list">
+      <button class="nav-item active" data-page="dictation" onclick="showPage('dictation')">
+        <strong>۱. تایپ در سیستم (Dictation)</strong>
+        <small>تایپ زنده در تلگرام، مرورگر، ورد...</small>
+      </button>
+      <button class="nav-item" data-page="live" onclick="showPage('live')">
+        <strong>۲. استودیو زنده (Live Studio)</strong>
+        <small>میکروفون / صدای کلاس فقط داخل اپ</small>
+      </button>
+      <button class="nav-item" data-page="file" onclick="showPage('file')">
+        <strong>۳. تبدیل فایل و ویدیو</strong>
+        <small>ویس ۵+ ساعته · زیرنویس · تفکیک گوینده</small>
+      </button>
+      <button class="nav-item" data-page="models" onclick="showPage('models')">
+        <strong>۴. مدیریت مدل‌ها (آفلاین)</strong>
+        <small>دانلود یک‌باره زبان‌ها و تشخیص گوینده</small>
+      </button>
+      <button class="nav-item" data-page="settings" onclick="showPage('settings')">
+        <strong>۵. تنظیمات و آرشیو خروجی‌ها</strong>
+        <small>مسیر ذخیره، کلیدواژه، حساسیت گوینده</small>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="mini-info" id="modelSummaryBox">در حال بررسی مدل‌های نصب‌شده...</div>
+      <button class="btn btn-sm" id="themeBtn" onclick="toggleTheme()">تم تاریک</button>
+      <button class="btn btn-sm btn-tg" onclick="invoke('open_file_path', { path: 'https://t.me/GreenTunnel' })">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+        <span>GreenTunnel</span>
+      </button>
+      <div class="creator-tag">Created by Javad</div>
+    </div>
+  </aside>
+
+  <main class="main-col">
+    <header class="neo status-banner">
+      <div class="banner-left">
+        <span class="mode-chip" id="globalModeChip">
+          <span class="dot" id="globalDot"></span>
+          <span id="globalModeText">آماده</span>
+        </span>
+        <span class="pill" id="globalHkPill">CTRL+G</span>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button class="btn btn-sm btn-danger hidden" id="quickStopLiveBtn" onclick="stopLive()">توقف سریع شنود</button>
+        <button class="btn btn-sm btn-yellow" onclick="openConfiguredOutputDir()">پوشه خروجی‌ها</button>
+      </div>
+    </header>
+
+    <!-- صفحه ۱: تایپ سراسری -->
+    <section class="page" id="page-dictation">
+      <div class="page-intro">
+        <div>
+          <h2>تایپ مستقیم در کل سیستم (Dictation)</h2>
+          <p>در هر برنامه‌ای با زدن کلید میانبر یا کلیک روی دکمه میکروفونِ پاپ‌آپ شناور، صدای شما مستقیم همان‌جا تایپ می‌شود. (بستن پنجره اصلی برنامه را در System Tray فعال نگه می‌دارد.)</p>
+        </div>
+        <button class="btn btn-primary" onclick="toggleDictationNow()">شروع / توقف تایپ سراسری</button>
+      </div>
+
+      <div class="two-col">
+        <div class="neo panel">
+          <div class="toggle-row">
+            <div>
+              <strong>فعال‌سازی کلید میانبر تایپ سراسری</strong>
+              <small>با خاموش کردن این گزینه، کلید میانبر غیرفعال می‌شود</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="cfgDictEnabled" onchange="saveConfigFromUi()">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>کلید میانبر سراسری (ترکیب دلخواه شما)</span><span class="mono" id="hkStatusText">—</span></div>
+            <input type="hidden" id="cfgHotkey" value="ctrl+g">
+            <div style="display:flex; gap:7px; align-items:center;">
+              <button type="button" class="btn btn-yellow" id="hkRecordBtn" style="flex:1; font-family:ui-monospace,Consolas,monospace; direction:ltr;" onclick="startHotkeyRecord()">CTRL + G</button>
+              <button type="button" class="btn btn-sm" onclick="setDirectHotkey('ctrl+g')">Ctrl+G</button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="setDirectHotkey('off')">خاموش</button>
+            </div>
+            <div class="row-meta">روی کادر زرد کلیک کنید و هر ترکیب کلیدی (مثل Ctrl+Alt+Space یا F9) را بزنید.</div>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>زبان تایپ سراسری</span></div>
+            <div class="seg-3" id="dictLangGroup">
+              <button class="seg" data-val="fa">فارسی<small>fa</small></button>
+              <button class="seg" data-val="en-fa">دوزبانه<small>en-fa</small></button>
+              <button class="seg" data-val="en">انگلیسی<small>en</small></button>
+            </div>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>دقت / سرعت تایپ</span></div>
+            <div class="seg-2" id="dictBeamGroup">
+              <button class="seg" data-val="4">دقت بالا (Beam 4)</button>
+              <button class="seg" data-val="1">فوق‌سریع (Beam 1)</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>پروفایل کلیدواژه‌های تایپ</span></div>
+            <select id="cfgDictProfile" onchange="saveConfigFromUi()"></select>
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <strong>پاپ‌آپ شناور کنترلر (Floating Pill HUD)</strong>
+              <small>کپسول گرد قابل جابجایی همراه با دکمه شروع و توقف</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="cfgHudEnabled" onchange="saveConfigFromUi()">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <strong>نمایش دائمی پاپ‌آپ روی صفحه</strong>
+              <small>پاپ‌آپ همیشه در مکان دلخواهتان می‌ماند</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="cfgHudAlways" onchange="saveConfigFromUi()">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>محل پیش‌فرض پاپ‌آپ</span><button class="btn btn-sm" onclick="resetHudPos()">بازنشانی مکان</button></div>
+            <select id="cfgHudPos" onchange="onHudPresetChange()">
+              <option value="bottom-center">پایین وسط (پیشنهادی)</option>
+              <option value="bottom-right">پایین راست</option>
+              <option value="bottom-left">پایین چپ</option>
+              <option value="top-right">بالا راست</option>
+              <option value="top-left">بالا چپ</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="neo panel">
+          <div class="vu-card">
+            <div class="stats-row">
+              <span id="dictStatusLabel">آماده — کلید میانبر را در هر برنامه‌ای بزنید</span>
+              <span class="mono" id="dictActiveLang">—</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" id="dictVu"></div></div>
+          </div>
+
+          <div class="sec-head" style="margin-top:4px;">
+            <span>تاریخچه جملات دیکته‌شده</span>
+            <div style="display:flex; gap:6px;">
+              <button class="btn btn-sm" onclick="refreshDictationLog()">بروزرسانی</button>
+              <button class="btn btn-sm btn-danger" onclick="clearDictationLog()">پاک کردن</button>
+            </div>
+          </div>
+
+          <div class="list-scroll" id="dictLogList" style="max-height:430px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- صفحه ۲: استودیو زنده -->
+    <section class="page hidden" id="page-live">
+      <div class="page-intro">
+        <div>
+          <h2>استودیو زنده — ضبط و تبدیل فقط داخل خود برنامه</h2>
+          <p>در این حالت متن <strong>فقط داخل خود برنامه</strong> نوشته می‌شود؛ مناسب کلاس آنلاین، ویدیو و جلسه همراه با تفکیک گوینده.</p>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="neo panel">
+          <div>
+            <div class="sec-head"><span>۱. منبع صدا</span></div>
+            <div class="seg-3" id="liveSrcGroup">
+              <button class="seg active" data-val="mic">میکروفون<small>صدای اتاق/شما</small></button>
+              <button class="seg" data-val="system">صدای سیستم<small>کلاس و ویدیو</small></button>
+              <button class="seg" data-val="both">هر دو<small>ترکیبی</small></button>
+            </div>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>۲. زبان شنود</span></div>
+            <div class="seg-3" id="liveLangGroup">
+              <button class="seg active" data-val="fa">فارسی<small>fa</small></button>
+              <button class="seg" data-val="en-fa">دوزبانه<small>en-fa</small></button>
+              <button class="seg" data-val="en">انگلیسی<small>en</small></button>
+            </div>
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <strong>تشخیص گوینده (گوینده ۱ / گوینده ۲)</strong>
+              <small>تفکیک افراد با مدل عصبی CAM++ (بدون نیاز به پایتون)</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="liveDiarize">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="checks">
+            <label class="chk"><input type="checkbox" id="livePara" checked> پاراگراف‌بندی</label>
+            <label class="chk"><input type="checkbox" id="liveFast"> سرعت بالا (Beam 1)</label>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>پروفایل کلیدواژه‌ها</span></div>
+            <select id="liveProfileSelect"></select>
+          </div>
+          <div>
+            <div class="sec-head"><span>کلیدواژه اضافی (اختیاری)</span></div>
+            <input type="text" id="liveExtraWords" placeholder="مثلاً: دیپ لرنینگ، API (با ویرگول)">
+          </div>
+
+          <div style="display:flex; gap:10px;">
+            <button class="btn btn-primary" id="liveStartBtn" style="flex:1;" onclick="startLiveStudio()">شروع استودیو زنده</button>
+            <button class="btn btn-danger" id="liveStopBtn" onclick="stopLive()" disabled>توقف</button>
+          </div>
+        </div>
+
+        <div class="neo panel">
+          <div class="vu-card">
+            <div class="stats-row">
+              <span id="livePhaseLabel">آماده شروع شنود در استودیو</span>
+              <span class="mono" id="liveLangActive">—</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" id="liveVu"></div></div>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>پیش‌نویس لحظه‌ای</span></div>
+            <div class="partial-box" id="livePartial">پس از شروع، متن لحظه‌ای اینجا نمایش داده می‌شود...</div>
+          </div>
+
+          <div class="sec-head" style="margin:0;">
+            <span>متن ثبت‌شده</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-sm" onclick="copyText('liveTranscript')">کپی</button>
+              <button class="btn btn-sm btn-yellow" onclick="saveLiveToArchive()">ذخیره در آرشیو</button>
+              <button class="btn btn-sm" onclick="exportTextFile('green-voice-live.txt', document.getElementById('liveTranscript').value)">ذخیره TXT</button>
+              <button class="btn btn-sm btn-danger" onclick="clearLive()">پاک کردن</button>
+            </div>
+          </div>
+
+          <textarea class="out-area" id="liveTranscript" placeholder="متن نهایی جلسات زنده اینجا نوشته می‌شود..."></textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- صفحه ۳: تبدیل فایل و ویدیو -->
+    <section class="page hidden" id="page-file">
+      <div class="page-intro">
+        <div>
+          <h2>تبدیل فایل صوتی و ویدیویی (بدون نیاز به FFmpeg برای فرمت‌های استاندارد)</h2>
+          <p>پشتیبانی از فایل‌های طولانی تا ۵+ ساعت همراه با ساخت زیرنویس <code>.srt</code> و تفکیک گویندگان.</p>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="neo panel">
+          <div>
+            <div class="sec-head"><span>۱. فایل‌ها</span><span class="mono" id="fileCount">0 فایل</span></div>
+            <div class="dropzone">
+              <button class="btn btn-yellow" onclick="pickNativeFiles()">انتخاب فایل صوتی یا ویدیویی</button>
+              <p>MP3 · WAV · OGG · M4A · AAC · FLAC · MP4 · MKV · MOV</p>
+            </div>
+            <div class="list-scroll" id="fileList" style="max-height:140px; margin-top:8px;"></div>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>۲. مدل زبان</span></div>
+            <div class="seg-2" id="fileLangGroup">
+              <button class="seg active" data-val="fa">فارسی دقیق<small>fa</small></button>
+              <button class="seg" data-val="en-fa">فارسی + انگلیسی<small>en-fa</small></button>
+              <button class="seg" data-val="en">انگلیسی دقیق<small>en</small></button>
+              <button class="seg" data-val="auto">تشخیص خودکار<small>tinylid</small></button>
+            </div>
+          </div>
+
+          <div class="toggle-row">
+            <div>
+              <strong>تشخیص گوینده (گوینده ۱ / گوینده ۲)</strong>
+              <small>مناسب مصاحبه، پادکست، جلسه و ویدیوهای چندنفره</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="fileDiarize">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="checks">
+            <label class="chk"><input type="checkbox" id="filePara" checked> پاراگراف‌بندی</label>
+            <label class="chk"><input type="checkbox" id="fileSrt"> ساخت زیرنویس .srt</label>
+            <label class="chk"><input type="checkbox" id="fileFast"> حالت توربو (Beam 1)</label>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>پروفایل کلیدواژه</span></div>
+            <select id="fileProfileSelect"></select>
+          </div>
+          <div>
+            <div class="sec-head"><span>کلیدواژه اضافی (اختیاری)</span></div>
+            <input type="text" id="fileExtraWords" placeholder="اصطلاحات خاص این فایل (با ویرگول)">
+          </div>
+
+          <div style="display:flex; gap:10px;">
+            <button class="btn btn-primary" id="fileStartBtn" style="flex:1;" onclick="startFileJob()">شروع تبدیل</button>
+            <button class="btn btn-danger" id="fileStopBtn" onclick="cancelFileJob()" disabled>توقف</button>
+          </div>
+        </div>
+
+        <div class="neo panel">
+          <div class="vu-card">
+            <div class="stats-row">
+              <span id="currentFileLabel">فایلی در حال پردازش نیست</span>
+              <span class="mono" id="pctLabel">0%</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" id="fileBarFill"></div></div>
+            <div class="stats-row" style="color:var(--muted); font-size:11.5px;">
+              <span id="timeLabel" class="mono">00:00:00 / 00:00:00</span>
+              <span id="speedLabel" class="mono">سرعت: —</span>
+              <span id="fileActiveLang">زبان: —</span>
+            </div>
+          </div>
+
+          <div class="sec-head" style="margin:0;">
+            <span>متن استخراج‌شده</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-sm" onclick="copyText('fileTranscript')">کپی</button>
+              <button class="btn btn-sm" onclick="exportTextFile('green-voice.txt', document.getElementById('fileTranscript').value)">TXT</button>
+              <button class="btn btn-sm" onclick="exportTextFile('green-voice.srt', lastSrtText)">SRT</button>
+              <button class="btn btn-sm btn-yellow" id="openSavedBtn" onclick="revealPath(lastSavedPath)" disabled>نمایش فایل</button>
+            </div>
+          </div>
+
+          <textarea class="out-area" id="fileTranscript" placeholder="متن فایل صوتی یا ویدیویی به‌صورت زنده اینجا ظاهر می‌شود..."></textarea>
+          <div class="row-meta" id="savedPathLabel">مسیر ذخیره: طبق تنظیمات انتخاب‌شده در بخش تنظیمات</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- صفحه ۴: مدیریت مدل‌ها (دانلودر یک‌باره درون‌برنامه‌ای) -->
+    <section class="page hidden" id="page-models">
+      <div class="page-intro">
+        <div>
+          <h2>مدیریت مدل‌های آفلاین (دانلود یک‌باره)</h2>
+          <p>فقط زبان‌هایی که نیاز دارید را یک‌بار دانلود کنید؛ پس از دانلود، برنامه برای همیشه <strong>۱۰۰٪ آفلاین</strong> کار می‌کند.</p>
+        </div>
+        <button class="btn btn-yellow" onclick="refreshModels()">بروزرسانی وضعیت</button>
+      </div>
+
+      <div class="neo panel">
+        <div class="list-scroll" id="modelsList" style="max-height:540px;"></div>
+      </div>
+    </section>
+
+    <!-- صفحه ۵: تنظیمات و آرشیو -->
+    <section class="page hidden" id="page-settings">
+      <div class="two-col">
+        <div class="neo panel">
+          <div class="sec-head"><span>مسیر و سیاست ذخیره خروجی‌ها</span></div>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="cfgOutputDir" readonly style="direction:ltr;">
+            <button class="btn btn-yellow btn-sm" onclick="pickOutputFolder()">انتخاب پوشه</button>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>محل ذخیره خروجی فایل‌های صوتی/ویدیویی</span></div>
+            <div class="seg-2" id="saveModeGroup">
+              <button class="seg" data-val="next_to_file">کنار فایل اصلی</button>
+              <button class="seg" data-val="output_dir">پوشه خروجی‌ها</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="sec-head">
+              <span>حساسیت تفکیک گوینده (CAM++)</span>
+              <span class="mono" id="threshValLabel">0.50</span>
+            </div>
+            <input type="range" id="cfgThreshold" min="0.35" max="0.70" step="0.02" value="0.50"
+              oninput="document.getElementById('threshValLabel').textContent=parseFloat(this.value).toFixed(2)"
+              onchange="saveConfigFromUi()">
+            <div class="row-meta">عدد کمتر = ادغام بیشتر گویندگان | عدد بیشتر = جداسازی حساس‌تر افراد</div>
+          </div>
+
+          <hr style="border:none; border-top:2px solid var(--border);">
+
+          <div class="sec-head"><span>مدیریت پروفایل‌های کلیدواژه (Hotwords)</span></div>
+          <div style="display:flex; gap:7px;">
+            <input type="text" id="newProfileName" placeholder="نام پروفایل جدید (مثلاً: پزشکی، دانشگاه)">
+            <button class="btn btn-primary btn-sm" onclick="addHotwordProfile()">ساخت</button>
+          </div>
+          <div style="display:flex; gap:7px;">
+            <select id="editProfileSelect" onchange="renderSelectedProfileWords()"></select>
+            <button class="btn btn-danger btn-sm" onclick="deleteSelectedProfile()">حذف پروفایل</button>
+          </div>
+          <div style="display:flex; gap:7px;">
+            <input type="text" id="newWordInput" placeholder="کلمه یا اصطلاح جدید..." onkeydown="if(event.key==='Enter')addWordToProfile()">
+            <button class="btn btn-yellow btn-sm" onclick="addWordToProfile()">افزودن</button>
+          </div>
+          <div class="chip-wrap" id="profileWordsChips"></div>
+        </div>
+
+        <div class="neo panel">
+          <div class="sec-head">
+            <span>آرشیو خروجی‌های اخیر</span>
+            <button class="btn btn-sm" onclick="refreshArchive()">بروزرسانی لیست</button>
+          </div>
+
+          <div class="seg-3" id="archiveFilterGroup" style="grid-template-columns:repeat(4,1fr);">
+            <button class="seg active" data-val="all">همه</button>
+            <button class="seg" data-val="files">فایل‌ها</button>
+            <button class="seg" data-val="live">استودیو</button>
+            <button class="seg" data-val="dictation">تایپ سراسری</button>
+          </div>
+
+          <div class="list-scroll" id="archiveList" style="max-height:480px;"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  const { invoke } = window.__TAURI__.core;
+
+  let appCfg = null;
+  let liveSrc = 'mic', liveLang = 'fa';
+  let fileLang = 'fa';
+  let selectedFiles = [];
+  let liveOffset = 0, fileOffset = 0;
+  let lastSavedPath = '', lastSrtText = '';
+  let archiveItems = [], archiveFilter = 'all';
+
+  function toast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    setTimeout(() => el.classList.remove('show'), 1800);
+  }
+
+  function showPage(name) {
+    ['dictation', 'live', 'file', 'models', 'settings'].forEach(p => {
+      document.getElementById('page-' + p).classList.toggle('hidden', p !== name);
+    });
+    document.querySelectorAll('.nav-item').forEach(b => {
+      b.classList.toggle('active', b.dataset.page === name);
+    });
+    if (name === 'dictation') refreshDictationLog();
+    if (name === 'models') refreshModels();
+    if (name === 'settings') refreshArchive();
+  }
+
+  function applyTheme(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    document.getElementById('themeBtn').textContent = t === 'dark' ? 'تم روشن' : 'تم تاریک';
+  }
+  async function toggleTheme() {
+    if (!appCfg) return;
+    appCfg.theme = appCfg.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(appCfg.theme);
+    await persistConfig();
+  }
+
+  function setSegActive(groupId, val) {
+    document.querySelectorAll('#' + groupId + ' .seg').forEach(b => {
+      b.classList.toggle('active', b.dataset.val === String(val));
+    });
+  }
+  function bindSeg(groupId, cb) {
+    document.querySelectorAll('#' + groupId + ' .seg').forEach(b => {
+      b.onclick = () => {
+        setSegActive(groupId, b.dataset.val);
+        cb(b.dataset.val);
+      };
+    });
+  }
+
+  bindSeg('liveSrcGroup', v => { liveSrc = v; });
+  bindSeg('liveLangGroup', v => { liveLang = v; });
+  bindSeg('fileLangGroup', v => { fileLang = v; });
+  bindSeg('archiveFilterGroup', v => { archiveFilter = v; renderArchive(); });
+  bindSeg('dictLangGroup', v => { if (appCfg) { appCfg.dictation_lang = v; persistConfig(); } });
+  bindSeg('dictBeamGroup', v => { if (appCfg) { appCfg.dictation_beam = parseInt(v, 10); persistConfig(); } });
+  bindSeg('saveModeGroup', v => { if (appCfg) { appCfg.file_save_mode = v; persistConfig(); } });
+
+  function populateProfileSelects() {
+    if (!appCfg) return;
+    const profiles = appCfg.hotword_profiles || [];
+    ['cfgDictProfile', 'liveProfileSelect', 'fileProfileSelect'].forEach(id => {
+      const sel = document.getElementById(id);
+      const prev = id === 'cfgDictProfile' ? appCfg.dictation_hotword_profile : sel.value;
+      sel.innerHTML = '<option value="">بدون پروفایل</option>';
+      profiles.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.name;
+        opt.textContent = `${p.name} (${p.words.length} کلمه)`;
+        sel.appendChild(opt);
+      });
+      sel.value = prev || '';
+    });
+
+    const editSel = document.getElementById('editProfileSelect');
+    const prevEdit = editSel.value;
+    editSel.innerHTML = '';
+    profiles.forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.name;
+      opt.textContent = p.name;
+      editSel.appendChild(opt);
+    });
+    if (profiles.some(p => p.name === prevEdit)) editSel.value = prevEdit;
+    renderSelectedProfileWords();
+  }
+
+  function renderSelectedProfileWords() {
+    const wrap = document.getElementById('profileWordsChips');
+    wrap.innerHTML = '';
+    if (!appCfg) return;
+    const name = document.getElementById('editProfileSelect').value;
+    const prof = (appCfg.hotword_profiles || []).find(p => p.name === name);
+    if (!prof) return;
+    prof.words.forEach((w, idx) => {
+      const span = document.createElement('span');
+      span.className = 'tag-chip';
+      span.innerHTML = `<span>${escHtml(w)}</span><button onclick="removeWord(${idx})">×</button>`;
+      wrap.appendChild(span);
+    });
+  }
+
+  async function addHotwordProfile() {
+    const inp = document.getElementById('newProfileName');
+    const name = inp.value.trim();
+    if (!name || !appCfg) return;
+    if (appCfg.hotword_profiles.some(p => p.name === name)) { toast('این نام تکراری است'); return; }
+    appCfg.hotword_profiles.push({ name, words: [] });
+    inp.value = '';
+    await persistConfig();
+    populateProfileSelects();
+    document.getElementById('editProfileSelect').value = name;
+    renderSelectedProfileWords();
+    toast('پروفایل ساخته شد');
+  }
+
+  async function deleteSelectedProfile() {
+    if (!appCfg) return;
+    const name = document.getElementById('editProfileSelect').value;
+    if (!name) return;
+    appCfg.hotword_profiles = appCfg.hotword_profiles.filter(p => p.name !== name);
+    if (appCfg.dictation_hotword_profile === name) appCfg.dictation_hotword_profile = '';
+    await persistConfig();
+    populateProfileSelects();
+    toast('پروفایل حذف شد');
+  }
+
+  async function addWordToProfile() {
+    if (!appCfg) return;
+    const inp = document.getElementById('newWordInput');
+    const raw = inp.value.trim();
+    if (!raw) return;
+    const name = document.getElementById('editProfileSelect').value;
+    const prof = appCfg.hotword_profiles.find(p => p.name === name);
+    if (!prof) { toast('ابتدا یک پروفایل بسازید'); return; }
+    raw.split(/[,،\n]/).map(s => s.trim()).filter(Boolean).forEach(w => {
+      if (!prof.words.includes(w)) prof.words.push(w);
+    });
+    inp.value = '';
+    await persistConfig();
+    populateProfileSelects();
+  }
+
+  async function removeWord(idx) {
+    if (!appCfg) return;
+    const name = document.getElementById('editProfileSelect').value;
+    const prof = appCfg.hotword_profiles.find(p => p.name === name);
+    if (!prof) return;
+    prof.words.splice(idx, 1);
+    await persistConfig();
+    populateProfileSelects();
+  }
+
+  async function loadConfig() {
+    const data = await invoke('get_config');
+    appCfg = data.config;
+    applyTheme(appCfg.theme || 'light');
+
+    document.getElementById('cfgDictEnabled').checked = !!appCfg.dictation_enabled;
+    document.getElementById('cfgHotkey').value = appCfg.hotkey || 'ctrl+g';
+    renderHotkeyBtn();
+    setSegActive('dictLangGroup', appCfg.dictation_lang || 'fa');
+    setSegActive('dictBeamGroup', appCfg.dictation_beam || 4);
+    document.getElementById('cfgHudEnabled').checked = !!appCfg.hud_enabled;
+    document.getElementById('cfgHudAlways').checked = appCfg.hud_always_visible !== false;
+    document.getElementById('cfgHudPos').value = appCfg.hud_position || 'bottom-center';
+    document.getElementById('cfgOutputDir').value = appCfg.output_dir || '';
+    setSegActive('saveModeGroup', appCfg.file_save_mode || 'next_to_file');
+    const th = Number(appCfg.diarize_threshold || 0.50);
+    document.getElementById('cfgThreshold').value = th.toFixed(2);
+    document.getElementById('threshValLabel').textContent = th.toFixed(2);
+
+    populateProfileSelects();
+    refreshDictationLog();
+    refreshModels();
+    refreshArchive();
+  }
+
+  async function saveConfigFromUi() {
+    if (!appCfg) return;
+    appCfg.dictation_enabled = document.getElementById('cfgDictEnabled').checked;
+    appCfg.hotkey = document.getElementById('cfgHotkey').value;
+    appCfg.dictation_hotword_profile = document.getElementById('cfgDictProfile').value;
+    appCfg.hud_enabled = document.getElementById('cfgHudEnabled').checked;
+    appCfg.hud_always_visible = document.getElementById('cfgHudAlways').checked;
+    appCfg.hud_position = document.getElementById('cfgHudPos').value;
+    appCfg.diarize_threshold = parseFloat(document.getElementById('cfgThreshold').value || '0.50');
+    await persistConfig();
+  }
+
+  async function onHudPresetChange() {
+    if (appCfg) {
+      appCfg.hud_x = null;
+      appCfg.hud_y = null;
+      await saveConfigFromUi();
+      await invoke('reset_hud_pos');
+    }
+  }
+  async function resetHudPos() {
+    if (appCfg) {
+      appCfg.hud_x = null;
+      appCfg.hud_y = null;
+    }
+    await invoke('reset_hud_pos');
+    toast('مکان پاپ‌آپ بازنشانی شد');
+  }
+
+  async function persistConfig() {
+    await invoke('save_config', { newCfg: appCfg });
+    toast('تنظیمات ذخیره شد');
+  }
+
+  async function pickOutputFolder() {
+    const picked = await invoke('pick_folder_native', { initial: appCfg?.output_dir || '' });
+    if (picked && appCfg) {
+      appCfg.output_dir = picked;
+      document.getElementById('cfgOutputDir').value = picked;
+      await persistConfig();
+      refreshArchive();
+    }
+  }
+
+  function openConfiguredOutputDir() {
+    if (appCfg && appCfg.output_dir) revealPath(appCfg.output_dir);
+  }
+
+  // ===== Custom Hotkey Recorder =====
+  let recordingHk = false;
+  function fmtHotkeyLabel(hk) {
+    if (!hk || hk === 'off') return 'غیرفعال (OFF)';
+    return hk.split('+').map(p => p.trim().toUpperCase()).join(' + ');
+  }
+  function renderHotkeyBtn() {
+    const val = document.getElementById('cfgHotkey').value || 'ctrl+g';
+    const btn = document.getElementById('hkRecordBtn');
+    if (btn && !recordingHk) {
+      btn.textContent = fmtHotkeyLabel(val);
+      btn.style.background = val === 'off' ? 'var(--card)' : 'var(--yellow)';
+      btn.style.color = val === 'off' ? 'var(--text)' : '#111827';
+    }
+  }
+  async function setDirectHotkey(val) {
+    if (recordingHk) await stopHotkeyRecord(false);
+    document.getElementById('cfgHotkey').value = val;
+    renderHotkeyBtn();
+    await saveConfigFromUi();
+  }
+  async function startHotkeyRecord() {
+    if (recordingHk) { await stopHotkeyRecord(false); return; }
+    recordingHk = true;
+    await invoke('set_hotkey_paused', { paused: true });
+    const btn = document.getElementById('hkRecordBtn');
+    btn.textContent = 'کلیدها را فشار دهید... (Esc = لغو)';
+    btn.style.background = 'var(--green)';
+    btn.style.color = 'var(--green-ink)';
+  }
+  async function stopHotkeyRecord(saveNow) {
+    recordingHk = false;
+    await invoke('set_hotkey_paused', { paused: false });
+    renderHotkeyBtn();
+    if (saveNow) await saveConfigFromUi();
+  }
+  function codeToKeyName(code) {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+    if (/^F([1-9]|1[0-2])$/.test(code)) return code.toLowerCase();
+    if (/^Numpad[0-9]$/.test(code)) return code.toLowerCase();
+    const map = {
+      Space: 'space', Tab: 'tab', Enter: 'enter', Backspace: 'backspace',
+      Insert: 'insert', Delete: 'delete', Home: 'home', End: 'end',
+      PageUp: 'pageup', PageDown: 'pagedown',
+      ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+      Backquote: 'backquote', Minus: 'minus', Equal: 'equal',
+      BracketLeft: 'bracketleft', BracketRight: 'bracketright',
+      Semicolon: 'semicolon', Quote: 'quote', Comma: 'comma',
+      Period: 'period', Slash: 'slash', Backslash: 'backslash', Pause: 'pause'
+    };
+    return map[code] || '';
+  }
+  window.addEventListener('keydown', async (e) => {
+    if (!recordingHk) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.code === 'Escape') { await stopHotkeyRecord(false); return; }
+    if (['ControlLeft','ControlRight','AltLeft','AltRight','ShiftLeft','ShiftRight','MetaLeft','MetaRight'].includes(e.code)) return;
+    const mainKey = codeToKeyName(e.code);
+    if (!mainKey) { toast('این کلید پشتیبانی نمی‌شود'); return; }
+    const mods = [];
+    if (e.ctrlKey) mods.push('ctrl');
+    if (e.altKey) mods.push('alt');
+    if (e.shiftKey) mods.push('shift');
+    if (e.metaKey) mods.push('win');
+    const isFn = /^f([1-9]|1[0-2])$/.test(mainKey) || mainKey === 'insert' || mainKey === 'pause';
+    if (!mods.length && !isFn) {
+      toast('برای کلیدهای عادی حداقل یک کلید Ctrl / Alt / Shift هم نگه دارید');
+      return;
+    }
+    const combo = [...mods, mainKey].join('+');
+    document.getElementById('cfgHotkey').value = combo;
+    await stopHotkeyRecord(true);
+    toast('میانبر جدید ثبت شد: ' + fmtHotkeyLabel(combo));
+  }, true);
+
+  // ===== Dictation & Live Studio =====
+  async function toggleDictationNow() {
+    try { await invoke('toggle_dictation'); } catch (e) { alert(e); }
+  }
+  async function refreshDictationLog() {
+    const list = await invoke('get_dictation_log');
+    const box = document.getElementById('dictLogList');
+    box.innerHTML = '';
+    if (!list.length) {
+      box.innerHTML = '<div class="row-meta" style="padding:12px;">هنوز متنی در این نشست دیکته نشده است.</div>';
+      return;
+    }
+    list.forEach(item => {
+      const div = document.createElement('div');
+      div.className = 'row-card';
+      div.innerHTML = `<div class="row-main"><p>${escHtml(item.text)}</p><div class="row-meta">${item.time} · ${item.lang.toUpperCase()}</div></div>`;
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-sm'; btn.textContent = 'کپی';
+      btn.onclick = () => { navigator.clipboard.writeText(item.text); toast('کپی شد'); };
+      div.appendChild(btn);
+      box.appendChild(div);
+    });
+  }
+  async function clearDictationLog() {
+    await invoke('clear_dictation_log');
+    refreshDictationLog();
+  }
+
+  async function startLiveStudio() {
+    try {
+      await invoke('start_live', {
+        payload: {
+          source: liveSrc,
+          lang: liveLang,
+          beam: document.getElementById('liveFast').checked ? 1 : 4,
+          para: document.getElementById('livePara').checked,
+          diarize: document.getElementById('liveDiarize').checked,
+          profile: document.getElementById('liveProfileSelect').value,
+          extra_words: document.getElementById('liveExtraWords').value
+        }
+      });
+    } catch (e) { alert(e); }
+  }
+  async function stopLive() { await invoke('stop_live'); }
+  async function clearLive() {
+    await invoke('clear_live');
+    document.getElementById('liveTranscript').value = '';
+    document.getElementById('livePartial').textContent = 'پاک شد.';
+    liveOffset = 0;
+  }
+  async function saveLiveToArchive() {
+    try {
+      await invoke('save_live_archive');
+      toast('در آرشیو ذخیره شد');
+      refreshArchive();
+    } catch (e) { alert(e); }
+  }
+
+  // ===== Files & Video =====
+  function renderFiles() {
+    const list = document.getElementById('fileList');
+    document.getElementById('fileCount').textContent = selectedFiles.length + ' فایل';
+    list.innerHTML = '';
+    selectedFiles.forEach((f, idx) => {
+      const div = document.createElement('div');
+      div.className = 'row-card';
+      const base = f.split(/[/\\]/).pop();
+      div.innerHTML = `<span style="direction:ltr;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-weight:800;" title="${escHtml(f)}">${escHtml(base)}</span>`;
+      const rm = document.createElement('button');
+      rm.className = 'btn btn-sm btn-danger'; rm.textContent = '×';
+      rm.onclick = () => { selectedFiles.splice(idx, 1); renderFiles(); };
+      div.appendChild(rm);
+      list.appendChild(div);
+    });
+  }
+  async function pickNativeFiles() {
+    const files = await invoke('pick_files_native');
+    (files || []).forEach(p => { if (!selectedFiles.includes(p)) selectedFiles.push(p); });
+    renderFiles();
+  }
+  async function startFileJob() {
+    if (!selectedFiles.length) { alert('ابتدا فایل انتخاب کنید.'); return; }
+    document.getElementById('fileTranscript').value = '';
+    fileOffset = 0; lastSavedPath = ''; lastSrtText = '';
+    document.getElementById('openSavedBtn').disabled = true;
+    try {
+      await invoke('start_file_job', {
+        payload: {
+          files: selectedFiles,
+          lang: fileLang,
+          beam: document.getElementById('fileFast').checked ? 1 : 4,
+          para: document.getElementById('filePara').checked,
+          srt: document.getElementById('fileSrt').checked,
+          diarize: document.getElementById('fileDiarize').checked,
+          profile: document.getElementById('fileProfileSelect').value,
+          extra_words: document.getElementById('fileExtraWords').value
+        }
+      });
+    } catch (e) { alert(e); }
+  }
+  async function cancelFileJob() { await invoke('cancel_file_job'); }
+  async function exportTextFile(defaultName, content) {
+    if (!content) { toast('متنی وجود ندارد'); return; }
+    try {
+      const ok = await invoke('save_text_dialog', { defaultName, content });
+      if (ok) toast('فایل ذخیره شد');
+    } catch (e) { alert(e); }
+  }
+
+  // ===== Model Manager =====
+  async function refreshModels() {
+    const data = await invoke('list_models');
+    const box = document.getElementById('modelsList');
+    box.innerHTML = '';
+    let installedCount = 0;
+    data.models.forEach(item => {
+      if (item.installed) installedCount++;
+      const div = document.createElement('div');
+      div.className = 'row-card';
+      const isDl = data.downloading_id === item.spec.id;
+      const badge = item.installed
+        ? `<span class="pill" style="background:var(--green);color:var(--green-ink);">نصب شده (${item.size_mb} MB)</span>`
+        : `<span class="pill">~${item.spec.approx_mb} MB</span>`;
+      div.innerHTML = `<div class="row-main"><strong>${escHtml(item.spec.title)}</strong><div class="row-meta mono">${escHtml(item.spec.filename)}</div></div>`;
+      const right = document.createElement('div');
+      right.style.display = 'flex'; right.style.alignItems = 'center'; right.style.gap = '8px';
+      right.innerHTML = badge;
+      const btn = document.createElement('button');
+      btn.className = item.installed ? 'btn btn-sm' : 'btn btn-sm btn-primary';
+      btn.disabled = !!data.downloading_id;
+      btn.textContent = isDl ? `در حال دانلود (${data.pct}%)...` : (item.installed ? 'دانلود مجدد' : 'دانلود');
+      btn.onclick = () => triggerModelDownload(item.spec.id);
+      right.appendChild(btn);
+      div.appendChild(right);
+      box.appendChild(div);
+    });
+    document.getElementById('modelSummaryBox').textContent = `مدل‌های نصب‌شده: ${installedCount} از ${data.models.length}`;
+    if (data.error) toast('خطای دانلود: ' + data.error);
+  }
+  async function triggerModelDownload(id) {
+    try {
+      await invoke('download_model_cmd', { id });
+      const timer = setInterval(async () => {
+        const d = await invoke('list_models');
+        refreshModels();
+        if (!d.downloading_id) clearInterval(timer);
+      }, 900);
+    } catch (e) { alert(e); }
+  }
+
+  // ===== Archive =====
+  async function refreshArchive() {
+    archiveItems = await invoke('get_archive');
+    renderArchive();
+  }
+  function renderArchive() {
+    const box = document.getElementById('archiveList');
+    box.innerHTML = '';
+    const filtered = archiveFilter === 'all' ? archiveItems : archiveItems.filter(x => x.category === archiveFilter);
+    if (!filtered.length) {
+      box.innerHTML = '<div class="row-meta" style="padding:12px;">فایلی در این دسته وجود ندارد.</div>';
+      return;
+    }
+    const labels = { files: 'فایل/ویدیو', live: 'استودیو زنده', dictation: 'تایپ سراسری' };
+    filtered.forEach(item => {
+      const div = document.createElement('div');
+      div.className = 'row-card';
+      div.innerHTML = `<div class="row-main"><strong style="direction:ltr;display:inline-block;">${escHtml(item.name)}</strong><div class="row-meta">${labels[item.category] || item.category} · ${item.size_kb} KB</div></div>`;
+      const acts = document.createElement('div');
+      acts.style.display = 'flex'; acts.style.gap = '6px';
+      const b1 = document.createElement('button');
+      b1.className = 'btn btn-sm btn-primary'; b1.textContent = 'باز کردن';
+      b1.onclick = () => invoke('open_file_path', { path: item.path });
+      const b2 = document.createElement('button');
+      b2.className = 'btn btn-sm'; b2.textContent = 'پوشه';
+      b2.onclick = () => revealPath(item.path);
+      acts.append(b1, b2);
+      div.appendChild(acts);
+      box.appendChild(div);
+    });
+  }
+
+  async function revealPath(p) { if (p) await invoke('reveal_path', { path: p }); }
+  function copyText(id) {
+    const v = document.getElementById(id).value;
+    if (!v) return;
+    navigator.clipboard.writeText(v);
+    toast('متن کپی شد');
+  }
+  function escHtml(s) { return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+    const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${h}:${m}:${s}`;
+  }
+
+  let prevDictCount = 0;
+  setInterval(async () => {
+    try {
+      const st = await invoke('get_state', { liveSince: liveOffset, fileSince: fileOffset });
+      const lv = st.live, fl = st.file;
+
+      const chip = document.getElementById('globalModeChip');
+      const dot = document.getElementById('globalDot');
+      const mText = document.getElementById('globalModeText');
+      const quickStop = document.getElementById('quickStopLiveBtn');
+
+      chip.className = 'mode-chip';
+      dot.className = 'dot';
+      quickStop.classList.toggle('hidden', !lv.running);
+
+      if (lv.error) { chip.classList.add('err'); mText.textContent = 'خطا: ' + lv.error; }
+      else if (fl.error) { chip.classList.add('err'); mText.textContent = 'خطای فایل: ' + fl.error; }
+      else if (lv.running && lv.mode === 'dictation') {
+        chip.classList.add('dictation'); dot.classList.add('pulse');
+        mText.textContent = 'تایپ سراسری در سیستم فعال است (' + (lv.active_lang || '...') + ')';
+      } else if (lv.running) {
+        chip.classList.add('live'); dot.classList.add('pulse');
+        const names = { live_mic: 'استودیو زنده · میکروفون', live_system: 'استودیو زنده · صدای سیستم', live_both: 'استودیو زنده · میکروفون + سیستم' };
+        mText.textContent = (names[lv.mode] || 'استودیو زنده') + (lv.diarize_active ? ' + تفکیک گوینده' : '');
+      } else if (fl.running) {
+        chip.classList.add('file'); dot.classList.add('pulse');
+        mText.textContent = `در حال تبدیل فایل (${fl.progress.toFixed(0)}%)`;
+      } else {
+        mText.textContent = 'آماده';
+      }
+
+      const hkPill = document.getElementById('globalHkPill');
+      const hkTxt = document.getElementById('hkStatusText');
+      if (!st.dictation_enabled || st.hotkey === 'off') {
+        hkPill.textContent = 'تایپ سراسری خاموش';
+        hkTxt.textContent = 'غیرفعال';
+      } else if (st.hotkey_ok) {
+        hkPill.textContent = st.hotkey.toUpperCase() + ' فعال';
+        hkTxt.textContent = 'ثبت موفق در سیستم';
+      } else {
+        hkPill.textContent = st.hotkey.toUpperCase() + ' (تداخل)';
+        hkTxt.textContent = 'تداخل با برنامه دیگر';
+      }
+
+      document.getElementById('dictVu').style.width = (lv.mode === 'dictation' ? lv.level : 0) + '%';
+      document.getElementById('dictStatusLabel').textContent = lv.mode === 'dictation' ? lv.phase : 'آماده — کلید میانبر را در هر برنامه‌ای بزنید';
+      document.getElementById('dictActiveLang').textContent = lv.mode === 'dictation' ? (lv.active_lang || '—') : '—';
+      if (st.dictation_count !== prevDictCount) {
+        prevDictCount = st.dictation_count;
+        refreshDictationLog();
+      }
+
+      const isStudio = lv.running && lv.mode !== 'dictation';
+      document.getElementById('liveStartBtn').disabled = lv.running;
+      document.getElementById('liveStopBtn').disabled = !lv.running;
+      document.getElementById('liveVu').style.width = (isStudio ? lv.level : 0) + '%';
+      document.getElementById('livePhaseLabel').textContent = isStudio ? lv.phase : 'آماده شروع شنود در استودیو';
+      document.getElementById('liveLangActive').textContent = isStudio ? (lv.active_lang || '—') : '—';
+
+      if (lv.reset) {
+        document.getElementById('liveTranscript').value = lv.full_text || '';
+        liveOffset = lv.total_len;
+      } else if (lv.delta) {
+        const ta = document.getElementById('liveTranscript');
+        const atEnd = ta.scrollHeight - ta.scrollTop - ta.clientHeight < 60;
+        ta.value += lv.delta;
+        liveOffset = lv.total_len;
+        if (atEnd) ta.scrollTop = ta.scrollHeight;
+      }
+      if (isStudio && lv.partial) {
+        document.getElementById('livePartial').innerHTML = '<strong>' + escHtml(lv.partial) + '</strong>';
+      } else if (isStudio) {
+        document.getElementById('livePartial').textContent = 'در حال گوش دادن...';
+      }
+
+      document.getElementById('fileStartBtn').disabled = fl.running;
+      document.getElementById('fileStopBtn').disabled = !fl.running;
+      if (fl.delta) {
+        const ta = document.getElementById('fileTranscript');
+        const atEnd = ta.scrollHeight - ta.scrollTop - ta.clientHeight < 60;
+        ta.value += fl.delta;
+        fileOffset = fl.total_len;
+        if (atEnd) ta.scrollTop = ta.scrollHeight;
+      }
+      lastSrtText = fl.srt || '';
+      const pct = Math.min(100, Math.max(0, fl.progress || 0));
+      document.getElementById('fileBarFill').style.width = pct.toFixed(1) + '%';
+      document.getElementById('pctLabel').textContent = pct.toFixed(1) + '%';
+      document.getElementById('currentFileLabel').textContent = fl.current_file || 'آماده';
+      document.getElementById('timeLabel').textContent = `${fmtTime(fl.pos_sec)} / ${fmtTime(fl.dur_sec)}`;
+      document.getElementById('speedLabel').textContent = fl.rtf > 0 ? `سرعت: ${fl.rtf.toFixed(1)}×` : 'سرعت: —';
+      document.getElementById('fileActiveLang').textContent = 'زبان: ' + (fl.active_lang || '—');
+      if (fl.saved_path) {
+        lastSavedPath = fl.saved_path;
+        document.getElementById('savedPathLabel').textContent = 'ذخیره شد: ' + fl.saved_path;
+        document.getElementById('openSavedBtn').disabled = false;
+      }
+    } catch (_) {}
+  }, 240);
+
+  loadConfig();
+</script>
+</body>
+</html>

@@ -228,3 +228,71 @@ impl Diarizer {
         spk
     }
 }
+use std::path::Path;
+use tract_onnx::prelude::*;
+
+type CampPlan = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
+
+/// Pure-Rust neural speaker embedder (3D-Speaker CAM++) using tract-onnx
+pub struct TractCampPlus {
+    model: CampPlan,
+    channels_last: bool,
+}
+
+impl TractCampPlus {
+    pub fn load(model_path: &Path) -> Result<Self, String> {
+        if !model_path.exists() {
+            return Err("مدل campplus.onnx نصب نشده است".to_string());
+        }
+        let typed = tract_onnx::onnx()
+            .model_for_path(model_path)
+            .map_err(|e| format!("خطا در خواندن ONNX: {e}"))?
+            .into_typed()
+            .map_err(|e| format!("خطا در تحلیل مدل گوینده: {e}"))?;
+        let channels_last = typed
+            .input_fact(0)
+            .ok()
+            .map(|f| f.shape.rank() == 3 && f.shape[2].to_i64().ok() == Some(80))
+            .unwrap_or(true);
+        let model = typed
+            .into_optimized()
+            .map_err(|e| format!("خطا در بهینه‌سازی مدل گوینده: {e}"))?
+            .into_runnable()
+            .map_err(|e| format!("خطا در آماده‌سازی مدل گوینده: {e}"))?;
+        Ok(Self { model, channels_last })
+    }
+}
+
+impl SpeakerEmbedder for TractCampPlus {
+    fn embed(&mut self, pcm_16k: &[f32]) -> Option<Vec<f32>> {
+        let (n_frames, feats) = compute_fbank_80(pcm_16k);
+        if n_frames == 0 {
+            return None;
+        }
+        let tensor: Tensor = if self.channels_last {
+            tract_ndarray::Array3::from_shape_vec((1, n_frames, 80), feats)
+                .ok()?
+                .into()
+        } else {
+            let mut transposed = vec![0.0f32; 80 * n_frames];
+            for f in 0..n_frames {
+                for m in 0..80 {
+                    transposed[m * n_frames + f] = feats[f * 80 + m];
+                }
+            }
+            tract_ndarray::Array3::from_shape_vec((1, 80, n_frames), transposed)
+                .ok()?
+                .into()
+        };
+        let outputs = self.model.run(tvec!(tensor.into())).ok()?;
+        let view = outputs.first()?.to_array_view::<f32>().ok()?;
+        let mut emb: Vec<f32> = view.iter().copied().collect();
+        let norm: f32 = emb.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if norm > 1e-9 {
+            for v in &mut emb {
+                *v /= norm;
+            }
+        }
+        Some(emb)
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "green-voice-desktop",
+  "private": true,
+  "version": "4.0.0",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

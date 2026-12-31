@@ -1,0 +1,1184 @@
+use crate::audio::open_capture_stream;
+use crate::sys_platform::{self, HudLiveState};
+use gv_core::config::AppConfig;
+use gv_core::decode::{self, Resampler};
+use gv_core::diarize::{Diarizer, SpeakerEmbedder, TractCampPlus};
+use gv_core::engine::{self, ModelPool};
+use gv_core::models;
+use gv_core::tinyasr;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DictationEntry {
+    pub time: String,
+    pub lang: String,
+    pub text: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ArchiveItem {
+    pub category: String,
+    pub name: String,
+    pub path: String,
+    pub size_kb: f64,
+    pub modified: u64,
+}
+
+#[derive(Default)]
+pub struct FileState {
+    pub running: bool,
+    pub done: bool,
+    pub phase: String,
+    pub current_file: String,
+    pub active_lang: String,
+    pub progress: f64,
+    pub pos_sec: f64,
+    pub dur_sec: f64,
+    pub rtf: f64,
+    pub saved_path: String,
+    pub error: String,
+    pub transcript: String,
+    pub srt: String,
+}
+
+#[derive(Default)]
+pub struct LiveState {
+    pub running: bool,
+    pub mode: String,
+    pub active_lang: String,
+    pub phase: String,
+    pub partial: String,
+    pub transcript: String,
+    pub diarize_active: bool,
+    pub reset_pending: bool,
+    pub error: String,
+}
+
+#[derive(Default)]
+pub struct ModelDownloadState {
+    pub downloading_id: Option<String>,
+    pub pct: u32,
+    pub error: String,
+}
+
+pub struct AppShared {
+    pub config: Mutex<AppConfig>,
+    pub config_path: PathBuf,
+    pub models_dir: PathBuf,
+    pub pool: ModelPool,
+    pub file_state: Mutex<FileState>,
+    pub file_cancel: AtomicBool,
+    pub live_state: Mutex<LiveState>,
+    pub live_stop: AtomicBool,
+    pub live_level: AtomicU32,
+    pub dictation_log: Mutex<Vec<DictationEntry>>,
+    pub model_dl: Mutex<ModelDownloadState>,
+    pub hotkey_gen: Arc<AtomicU64>,
+    pub hud_pos_gen: Arc<AtomicU64>,
+    pub hotkey_ok: AtomicBool,
+    pub hotkey_paused: AtomicBool,
+}
+
+impl AppShared {
+    pub fn new(app_dir: PathBuf, default_outputs: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&app_dir);
+        let config_path = app_dir.join("config.json");
+        let models_dir = app_dir.join("models");
+        let _ = fs::create_dir_all(&models_dir);
+
+        // Auto-import existing local models if present so user doesn't re-download
+        let legacy_models = Path::new(r"D:\Javad Voice To Text\models");
+        if legacy_models.exists() {
+            if let Ok(entries) = fs::read_dir(legacy_models) {
+                for entry in entries.flatten() {
+                    let src = entry.path();
+                    if src.is_file() {
+                        let dst = models_dir.join(entry.file_name());
+                        if !dst.exists() {
+                            let _ = fs::copy(&src, &dst);
+                        }
+                    }
+                }
+            }
+        }
+
+        let config = AppConfig::load(&config_path, &default_outputs);
+        Self {
+            config: Mutex::new(config),
+            config_path,
+            models_dir,
+            pool: ModelPool::default(),
+            file_state: Mutex::new(FileState::default()),
+            file_cancel: AtomicBool::new(false),
+            live_state: Mutex::new(LiveState::default()),
+            live_stop: AtomicBool::new(false),
+            live_level: AtomicU32::new(0),
+            dictation_log: Mutex::new(Vec::new()),
+            model_dl: Mutex::new(ModelDownloadState::default()),
+            hotkey_gen: Arc::new(AtomicU64::new(1)),
+            hud_pos_gen: Arc::new(AtomicU64::new(1)),
+            hotkey_ok: AtomicBool::new(false),
+            hotkey_paused: AtomicBool::new(false),
+        }
+    }
+
+    pub fn output_subdir(&self, sub: &str) -> PathBuf {
+        let base = PathBuf::from(self.config.lock().unwrap().output_dir.clone());
+        let dir = base.join(sub);
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+}
+
+pub fn now_stamp() -> (String, String) {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (format!("{y:04}-{m:02}-{d:02}_{hh:02}-{mm:02}-{ss:02}"), format!("{hh:02}:{mm:02}:{ss:02}"))
+}
+
+fn slice_ring(ring: &VecDeque<f32>, ring_start: u64, start_s: f32, end_s: f32) -> Vec<f32> {
+    let s0 = (start_s.max(0.0) * 16000.0) as u64;
+    let s1 = (end_s.max(start_s) * 16000.0) as u64;
+    let len = ring.len() as u64;
+    let i0 = s0.saturating_sub(ring_start).min(len) as usize;
+    let i1 = s1.saturating_sub(ring_start).min(len) as usize;
+    if i1 <= i0 {
+        return Vec::new();
+    }
+    ring.range(i0..i1).copied().collect()
+}
+
+fn build_diarizer(models_dir: &Path, threshold: f32) -> Diarizer {
+    let embedder: Option<Box<dyn SpeakerEmbedder>> = TractCampPlus::load(&models_dir.join("campplus.onnx"))
+        .ok()
+        .map(|m| Box::new(m) as Box<dyn SpeakerEmbedder>);
+    Diarizer::new(embedder, threshold)
+}
+
+pub fn stop_live_session(shared: &AppShared, with_beep: bool) {
+    if shared.live_state.lock().unwrap().running {
+        shared.live_stop.store(true, Ordering::Relaxed);
+        if with_beep {
+            sys_platform::beep_stop();
+        }
+    }
+}
+
+pub struct LiveReq {
+    pub is_dictation: bool,
+    pub source: String,
+    pub lang_mode: String,
+    pub beam: usize,
+    pub use_para: bool,
+    pub diarize: bool,
+    pub hotwords: Vec<String>,
+}
+
+pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool) -> Result<(), String> {
+    let mode_tag = if req.is_dictation {
+        "dictation"
+    } else {
+        match req.source.as_str() {
+            "system" => "live_system",
+            "both" => "live_both",
+            _ => "live_mic",
+        }
+    };
+
+    {
+        let mut st = shared.live_state.lock().unwrap();
+        if st.running {
+            return Err("یک جلسه زنده هم‌اکنون فعال است؛ ابتدا آن را متوقف کنید.".to_string());
+        }
+        st.running = true;
+        st.mode = mode_tag.to_string();
+        st.diarize_active = !req.is_dictation && req.diarize;
+        st.error.clear();
+        st.partial.clear();
+        st.phase = "در حال آماده‌سازی مدل...".to_string();
+    }
+    shared.live_stop.store(false, Ordering::Relaxed);
+    shared.live_level.store(0, Ordering::Relaxed);
+
+    if with_beep {
+        sys_platform::beep_start();
+    }
+
+    let threshold = shared.config.lock().unwrap().diarize_threshold;
+    let hud_mode_kind: u8 = if req.is_dictation {
+        0
+    } else {
+        match req.source.as_str() {
+            "system" => 2,
+            "both" => 3,
+            _ => 1,
+        }
+    };
+    let hud_title = format!(
+        "{} · {}",
+        match hud_mode_kind {
+            0 => "Dictate",
+            2 => "System",
+            3 => "Live All",
+            _ => "Live Mic",
+        },
+        req.lang_mode.to_uppercase()
+    );
+    sys_platform::update_hud_live(HudLiveState {
+        active: true,
+        mode_kind: hud_mode_kind,
+        title: hud_title.clone(),
+        level: 12,
+    });
+
+    thread::spawn(move || {
+        let (model_file, lang_code) = ModelPool::resolve_model_file(&req.lang_mode, None);
+        let use_para = req.use_para && !(!req.is_dictation && req.diarize);
+        let models = match shared.pool.load(&shared.models_dir, model_file, use_para) {
+            Ok(m) => m,
+            Err(e) => {
+                let mut st = shared.live_state.lock().unwrap();
+                st.running = false;
+                st.mode = "idle".to_string();
+                st.error = e;
+                sys_platform::update_hud_live(HudLiveState::default());
+                return;
+            }
+        };
+
+        let mut opt = tinyasr::Options::default();
+        opt.beam = req.beam;
+        let mut session = match tinyasr::Session::new(&models, lang_code, opt) {
+            Ok(s) => s,
+            Err(e) => {
+                let mut st = shared.live_state.lock().unwrap();
+                st.running = false;
+                st.mode = "idle".to_string();
+                st.error = e;
+                sys_platform::update_hud_live(HudLiveState::default());
+                return;
+            }
+        };
+        if !req.hotwords.is_empty() {
+            let refs: Vec<&str> = req.hotwords.iter().map(|s| s.as_str()).collect();
+            session.set_context_phrases(&refs, tinyasr::DEFAULT_CONTEXT_SCORE);
+        }
+
+        let mut diarizer = if !req.is_dictation && req.diarize {
+            shared.live_state.lock().unwrap().phase = "راه‌اندازی مدل تشخیص گوینده...".to_string();
+            Some(build_diarizer(&shared.models_dir, threshold))
+        } else {
+            None
+        };
+        let has_diarizer = diarizer.is_some();
+
+        let mic_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
+        let sys_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
+        let lvl = Arc::new(AtomicU32::new(0));
+        let mut _streams = Vec::new();
+
+        let src_str = if req.is_dictation { "mic" } else { req.source.as_str() };
+        if src_str == "mic" || src_str == "both" {
+            match open_capture_stream(false, Arc::clone(&mic_buf), Arc::clone(&lvl)) {
+                Ok(s) => _streams.push(s),
+                Err(e) => {
+                    let mut st = shared.live_state.lock().unwrap();
+                    st.running = false;
+                    st.mode = "idle".to_string();
+                    st.error = e;
+                    sys_platform::update_hud_live(HudLiveState::default());
+                    return;
+                }
+            }
+        }
+        if src_str == "system" || src_str == "both" {
+            match open_capture_stream(true, Arc::clone(&sys_buf), Arc::clone(&lvl)) {
+                Ok(s) => _streams.push(s),
+                Err(e) => {
+                    let mut st = shared.live_state.lock().unwrap();
+                    st.running = false;
+                    st.mode = "idle".to_string();
+                    st.error = e;
+                    sys_platform::update_hud_live(HudLiveState::default());
+                    return;
+                }
+            }
+        }
+
+        {
+            let mut st = shared.live_state.lock().unwrap();
+            st.active_lang = format!("{lang_code} ({model_file})");
+            st.phase = if req.is_dictation {
+                "تایپ سراسری فعال — هرچه بگویید در محل مکان‌نما تایپ می‌شود".to_string()
+            } else {
+                match src_str {
+                    "system" => "استودیو زنده: در حال شنود صدای سیستم".to_string(),
+                    "both" => "استودیو زنده: در حال شنود میکروفون + صدای سیستم".to_string(),
+                    _ => "استودیو زنده: در حال شنود میکروفون".to_string(),
+                }
+            };
+        }
+
+        let mut typed_any = false;
+        let mut last_audio_at = Instant::now();
+        let mut silence_fed = 0usize;
+        let mut ring: VecDeque<f32> = VecDeque::with_capacity(400_000);
+        let mut ring_start: u64 = 0;
+        let mut last_spk: usize = 0;
+        let silence_80ms = vec![0.0f32; 1280];
+
+        let mut handle_events = |events: Vec<tinyasr::Event>, ring: &VecDeque<f32>, ring_start: u64| {
+            for ev in events {
+                match ev {
+                    tinyasr::Event::Commit(words) => {
+                        let mut piece = String::new();
+                        engine::append_words(&mut piece, &words);
+                        let trimmed = piece.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if req.is_dictation {
+                            let mut to_type = String::new();
+                            if typed_any {
+                                to_type.push(' ');
+                            }
+                            to_type.push_str(trimmed);
+                            sys_platform::type_unicode(&to_type);
+                            typed_any = true;
+
+                            let (stamp, clock) = now_stamp();
+                            {
+                                let mut log = shared.dictation_log.lock().unwrap();
+                                log.insert(0, DictationEntry {
+                                    time: clock.clone(),
+                                    lang: lang_code.to_string(),
+                                    text: trimmed.to_string(),
+                                });
+                                if log.len() > 80 {
+                                    log.truncate(80);
+                                }
+                            }
+                            let day = &stamp[..10];
+                            let log_file = shared.output_subdir("dictation").join(format!("dictation-{day}.txt"));
+                            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_file) {
+                                let _ = writeln!(f, "[{clock}] {trimmed}");
+                            }
+                            shared.live_state.lock().unwrap().partial.clear();
+                        } else {
+                            let mut prefix = String::new();
+                            if let Some(ref mut d) = diarizer {
+                                let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
+                                let s1 = words.last().map(|w| w.end).unwrap_or(s0);
+                                let seg = slice_ring(ring, ring_start, s0, s1);
+                                let spk = d.identify(&seg);
+                                if spk != last_spk {
+                                    last_spk = spk;
+                                    prefix = format!("\n[گوینده {spk}]: ");
+                                }
+                            }
+                            let mut st = shared.live_state.lock().unwrap();
+                            if !prefix.is_empty() {
+                                if st.transcript.is_empty() {
+                                    st.transcript.push_str(prefix.trim_start_matches('\n'));
+                                } else {
+                                    st.transcript.push_str(&prefix);
+                                }
+                            } else if !st.transcript.is_empty() && !piece.starts_with('\n') && !st.transcript.ends_with('\n') {
+                                st.transcript.push(' ');
+                            }
+                            st.transcript.push_str(&piece);
+                            st.partial.clear();
+                        }
+                    }
+                    tinyasr::Event::Partial { open, tail } => {
+                        let mut p = String::new();
+                        engine::append_words(&mut p, &open);
+                        engine::append_words(&mut p, &tail);
+                        shared.live_state.lock().unwrap().partial = p;
+                    }
+                    tinyasr::Event::Replace(words) if !req.is_dictation && !has_diarizer => {
+                        let mut full = String::new();
+                        engine::append_words(&mut full, &words);
+                        if !full.is_empty() {
+                            let mut st = shared.live_state.lock().unwrap();
+                            st.transcript = full;
+                            st.partial.clear();
+                            st.reset_pending = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        while !shared.live_stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(55));
+            let cur_lvl = lvl.swap(0, Ordering::Relaxed);
+            shared.live_level.store(cur_lvl, Ordering::Relaxed);
+            sys_platform::update_hud_live(HudLiveState {
+                active: true,
+                mode_kind: hud_mode_kind,
+                title: hud_title.clone(),
+                level: cur_lvl,
+            });
+
+            let chunk: Vec<f32> = match src_str {
+                "mic" => mic_buf.lock().unwrap().drain(..).collect(),
+                "system" => sys_buf.lock().unwrap().drain(..).collect(),
+                _ => {
+                    let m: Vec<f32> = mic_buf.lock().unwrap().drain(..).collect();
+                    let s: Vec<f32> = sys_buf.lock().unwrap().drain(..).collect();
+                    let len = m.len().max(s.len());
+                    let mut mixed = Vec::with_capacity(len);
+                    for i in 0..len {
+                        let a = m.get(i).copied().unwrap_or(0.0);
+                        let b = s.get(i).copied().unwrap_or(0.0);
+                        mixed.push((a + b).clamp(-1.0, 1.0));
+                    }
+                    mixed
+                }
+            };
+
+            if !chunk.is_empty() {
+                last_audio_at = Instant::now();
+                silence_fed = 0;
+                if has_diarizer {
+                    ring.extend(chunk.iter().copied());
+                    if ring.len() > 400_000 {
+                        let drop_n = ring.len() - 400_000;
+                        ring.drain(..drop_n);
+                        ring_start += drop_n as u64;
+                    }
+                }
+                let evs = session.push(&chunk);
+                handle_events(evs, &ring, ring_start);
+            } else if src_str == "system" && last_audio_at.elapsed() > Duration::from_millis(180) && silence_fed < 35 {
+                silence_fed += 1;
+                if has_diarizer {
+                    ring.extend(silence_80ms.iter().copied());
+                    if ring.len() > 400_000 {
+                        let drop_n = ring.len() - 400_000;
+                        ring.drain(..drop_n);
+                        ring_start += drop_n as u64;
+                    }
+                }
+                let evs = session.push(&silence_80ms);
+                handle_events(evs, &ring, ring_start);
+            }
+        }
+
+        drop(_streams);
+        let final_evs = session.finish();
+        handle_events(final_evs, &ring, ring_start);
+
+        shared.live_level.store(0, Ordering::Relaxed);
+        sys_platform::update_hud_live(HudLiveState::default());
+        let mut st = shared.live_state.lock().unwrap();
+        st.running = false;
+        st.mode = "idle".to_string();
+        st.diarize_active = false;
+        st.partial.clear();
+        st.phase = "آماده".to_string();
+    });
+
+    Ok(())
+}
+
+// ================= File & Video Streaming (Pure-Rust Symphonia + FFmpeg Fallback) =================
+pub struct FileJobReq {
+    pub files: Vec<PathBuf>,
+    pub lang_mode: String,
+    pub beam: usize,
+    pub use_para: bool,
+    pub save_srt: bool,
+    pub diarize: bool,
+    pub hotwords: Vec<String>,
+}
+
+fn detect_language_file(path: &Path, models_dir: &Path) -> Result<String, String> {
+    let mut pcm = Vec::with_capacity(16_000 * 45);
+    let dummy_cancel = AtomicBool::new(false);
+    let _ = decode::stream_audio_native(path, &dummy_cancel, |chunk| {
+        if pcm.len() < 16_000 * 45 {
+            pcm.extend_from_slice(chunk);
+        }
+    });
+    if pcm.is_empty() {
+        if let Ok(out) = sys_platform::silent_cmd("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-t", "45", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"])
+            .output()
+        {
+            for ch in out.stdout.chunks_exact(4) {
+                pcm.push(f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]));
+            }
+        }
+    }
+    if pcm.is_empty() {
+        return Ok("fa".to_string());
+    }
+    let lid_bytes = fs::read(models_dir.join("tinylid.bin")).map_err(|_| "مدل tinylid.bin نصب نشده است".to_string())?;
+    let vad_bytes = fs::read(models_dir.join("silero_vad.onnx")).map_err(|_| "مدل silero_vad.onnx نصب نشده است".to_string())?;
+    let mut lid = tinyasr::lid::Model::from_bytes(&lid_bytes).map_err(|e| format!("tinylid: {e:?}"))?;
+    lid.set_vad(&vad_bytes).map_err(|e| format!("vad: {e:?}"))?;
+    Ok(lid.detect(&pcm, &["fa", "en"]).map(|(l, _)| l).unwrap_or_else(|| "fa".to_string()))
+}
+
+fn output_path_for(input: &Path, shared: &AppShared, ext: &str) -> PathBuf {
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("transcript");
+    let save_mode = shared.config.lock().unwrap().file_save_mode.clone();
+    if save_mode == "output_dir" {
+        shared.output_subdir("files").join(format!("{stem}.{ext}"))
+    } else {
+        input.with_extension(ext)
+    }
+}
+
+pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared, idx: usize, total: usize) -> Result<(), String> {
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("audio");
+    let dur = decode::probe_duration_native(path).unwrap_or(0.0);
+
+    {
+        let mut st = shared.file_state.lock().unwrap();
+        st.current_file = format!("({}/{}) {}", idx + 1, total, fname);
+        st.dur_sec = dur;
+        st.pos_sec = 0.0;
+        st.progress = 0.0;
+        st.phase = "در حال بارگذاری مدل...".to_string();
+    }
+
+    let detected = if req.lang_mode == "auto" {
+        shared.file_state.lock().unwrap().phase = "تشخیص خودکار زبان...".to_string();
+        Some(detect_language_file(path, &shared.models_dir)?)
+    } else {
+        None
+    };
+
+    let (model_file, lang_code) = ModelPool::resolve_model_file(&req.lang_mode, detected.as_deref());
+    let use_para = req.use_para && !req.diarize;
+    let models = shared.pool.load(&shared.models_dir, model_file, use_para)?;
+
+    let threshold = shared.config.lock().unwrap().diarize_threshold;
+    let mut diarizer = if req.diarize {
+        shared.file_state.lock().unwrap().phase = "بارگذاری مدل تشخیص گوینده...".to_string();
+        Some(build_diarizer(&shared.models_dir, threshold))
+    } else {
+        None
+    };
+    let has_diarizer = diarizer.is_some();
+
+    {
+        let mut st = shared.file_state.lock().unwrap();
+        st.active_lang = format!("{lang_code} ({model_file}){}", if has_diarizer { " + CAM++" } else { "" });
+        st.phase = "در حال تبدیل صدا به متن...".to_string();
+    }
+
+    let mut tx = tinyasr::Transcription::new(&models, lang_code, req.beam)
+        .map_err(|e| format!("خطا در ساخت جلسه پردازش: {e}"))?;
+    if !req.hotwords.is_empty() {
+        let refs: Vec<&str> = req.hotwords.iter().map(|s| s.as_str()).collect();
+        tx.set_context_phrases(&refs, tinyasr::DEFAULT_CONTEXT_SCORE);
+    }
+
+    let mut ring: VecDeque<f32> = VecDeque::new();
+    let mut ring_start: u64 = 0;
+    let mut last_spk: usize = 0;
+    let mut file_text = String::new();
+    let mut all_words: Vec<(Option<usize>, tinyasr::Word)> = Vec::new();
+    let started = Instant::now();
+
+    if total > 1 {
+        let mut st = shared.file_state.lock().unwrap();
+        if !st.transcript.is_empty() {
+            st.transcript.push_str("\n\n");
+        }
+        st.transcript.push_str(&format!("===== {} =====\n\n", fname));
+    }
+
+    let mut emit_piece = |words: Vec<tinyasr::Word>, ring: &VecDeque<f32>, ring_start: u64, pos: f64| {
+        let mut piece = String::new();
+        engine::append_words(&mut piece, &words);
+        if piece.trim().is_empty() {
+            return;
+        }
+        let mut spk_opt = None;
+        let mut prefix = String::new();
+        if let Some(ref mut d) = diarizer {
+            let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
+            let s1 = words.last().map(|w| w.end).unwrap_or(s0);
+            let seg = slice_ring(ring, ring_start, s0, s1);
+            let spk = d.identify(&seg);
+            spk_opt = Some(spk);
+            if spk != last_spk {
+                last_spk = spk;
+                prefix = format!("\n[گوینده {spk}]: ");
+            }
+        }
+
+        if !prefix.is_empty() {
+            if file_text.is_empty() {
+                file_text.push_str(prefix.trim_start_matches('\n'));
+            } else {
+                file_text.push_str(&prefix);
+            }
+        } else if !file_text.is_empty() && !piece.starts_with('\n') && !file_text.ends_with('\n') {
+            file_text.push(' ');
+        }
+        file_text.push_str(&piece);
+
+        for w in words {
+            all_words.push((spk_opt, w));
+        }
+
+        let elapsed = started.elapsed().as_secs_f64().max(0.05);
+        let pct = if dur > 0.0 { (pos / dur * 100.0).min(99.9) } else { 0.0 };
+
+        let mut st = shared.file_state.lock().unwrap();
+        if !prefix.is_empty() {
+            if st.transcript.is_empty() {
+                st.transcript.push_str(prefix.trim_start_matches('\n'));
+            } else {
+                st.transcript.push_str(&prefix);
+            }
+        } else if !st.transcript.is_empty() && !piece.starts_with('\n') && !st.transcript.ends_with('\n') {
+            st.transcript.push(' ');
+        }
+        st.transcript.push_str(&piece);
+        st.pos_sec = pos;
+        st.progress = pct;
+        st.rtf = pos / elapsed;
+    };
+
+    // Try native Rust Symphonia decoder first; fallback to ffmpeg for exotic codecs
+    let native_res = decode::stream_audio_native(path, &shared.file_cancel, |chunk| {
+        if has_diarizer {
+            ring.extend(chunk.iter().copied());
+            if ring.len() > 640_000 {
+                let drop_n = ring.len() - 640_000;
+                ring.drain(..drop_n);
+                ring_start += drop_n as u64;
+            }
+        }
+        tx.push(chunk);
+        while let Some(words) = tx.next() {
+            let pos = tx.position() as f64;
+            emit_piece(words, &ring, ring_start, pos);
+        }
+    });
+
+    if native_res.is_err() && !shared.file_cancel.load(Ordering::Relaxed) {
+        let mut child = sys_platform::silent_cmd("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| native_res.unwrap_err())?;
+
+        let mut stdout = child.stdout.take().ok_or("عدم دسترسی به خروجی صدا")?;
+        let mut raw_buf = [0u8; 64_000];
+        let mut rem: Vec<u8> = Vec::with_capacity(4);
+        let mut pcm_buf: Vec<f32> = Vec::with_capacity(16_004);
+        let mut _res = Resampler::new(16000, 1);
+
+        loop {
+            if shared.file_cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                break;
+            }
+            let n = stdout.read(&mut raw_buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            pcm_buf.clear();
+            let mut offset = 0usize;
+            if !rem.is_empty() {
+                while rem.len() < 4 && offset < n {
+                    rem.push(raw_buf[offset]);
+                    offset += 1;
+                }
+                if rem.len() == 4 {
+                    pcm_buf.push(f32::from_le_bytes([rem[0], rem[1], rem[2], rem[3]]));
+                    rem.clear();
+                }
+            }
+            let body = &raw_buf[offset..n];
+            let chunks = body.chunks_exact(4);
+            rem.extend_from_slice(chunks.remainder());
+            for c in chunks {
+                pcm_buf.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            }
+            if !pcm_buf.is_empty() {
+                if has_diarizer {
+                    ring.extend(pcm_buf.iter().copied());
+                    if ring.len() > 640_000 {
+                        let drop_n = ring.len() - 640_000;
+                        ring.drain(..drop_n);
+                        ring_start += drop_n as u64;
+                    }
+                }
+                tx.push(&pcm_buf);
+                while let Some(words) = tx.next() {
+                    let pos = tx.position() as f64;
+                    emit_piece(words, &ring, ring_start, pos);
+                }
+            }
+        }
+        let _ = child.wait();
+    }
+
+    if !shared.file_cancel.load(Ordering::Relaxed) {
+        tx.finish();
+        while let Some(words) = tx.next() {
+            let pos = tx.position() as f64;
+            emit_piece(words, &ring, ring_start, pos);
+        }
+    }
+
+    let srt_content = engine::words_to_srt(&all_words);
+    let txt_out = output_path_for(path, shared, "txt");
+    fs::write(&txt_out, &file_text).map_err(|e| format!("خطا در ذخیره فایل: {e}"))?;
+    if req.save_srt {
+        let srt_out = output_path_for(path, shared, "srt");
+        let _ = fs::write(&srt_out, &srt_content);
+    }
+
+    let elapsed = started.elapsed().as_secs_f64().max(0.05);
+    let mut st = shared.file_state.lock().unwrap();
+    st.pos_sec = dur.max(tx.position() as f64);
+    st.progress = 100.0;
+    st.rtf = st.pos_sec / elapsed;
+    st.saved_path = txt_out.to_string_lossy().to_string();
+    if !st.srt.is_empty() {
+        st.srt.push('\n');
+    }
+    st.srt.push_str(&srt_content);
+    Ok(())
+}
+
+pub fn list_archive(output_dir: &Path) -> Vec<ArchiveItem> {
+    let mut items = Vec::new();
+    for cat in ["files", "live", "dictation"] {
+        let dir = output_dir.join(cat);
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if let Ok(meta) = entry.metadata() {
+                        let modified = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        items.push(ArchiveItem {
+                            category: cat.to_string(),
+                            name: entry.file_name().to_string_lossy().to_string(),
+                            path: p.to_string_lossy().to_string(),
+                            size_kb: (meta.len() as f64 / 1024.0 * 10.0).round() / 10.0,
+                            modified,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    items.sort_by(|a, b| b.modified.cmp(&a.modified));
+    items.truncate(100);
+    items
+}
+
+// ================= Tauri IPC Commands =================
+#[derive(Deserialize)]
+pub struct LiveStartDto {
+    pub source: String,
+    pub lang: String,
+    pub beam: usize,
+    pub para: bool,
+    pub diarize: bool,
+    pub profile: String,
+    pub extra_words: String,
+}
+
+#[derive(Deserialize)]
+pub struct FileStartDto {
+    pub files: Vec<String>,
+    pub lang: String,
+    pub beam: usize,
+    pub para: bool,
+    pub srt: bool,
+    pub diarize: bool,
+    pub profile: String,
+    pub extra_words: String,
+}
+
+fn merge_hotwords(cfg: &AppConfig, profile: &str, extra: &str) -> Vec<String> {
+    let mut words = cfg.words_for_profile(profile);
+    for w in extra.split([',', '،', '\n']) {
+        let t = w.trim();
+        if !t.is_empty() && !words.iter().any(|x| x == t) {
+            words.push(t.to_string());
+        }
+    }
+    words
+}
+
+#[tauri::command]
+pub fn get_config(state: tauri::State<'_, Arc<AppShared>>) -> serde_json::Value {
+    let cfg = state.config.lock().unwrap().clone();
+    serde_json::json!({
+        "config": cfg,
+        "hotkey_ok": state.hotkey_ok.load(Ordering::Relaxed)
+    })
+}
+
+#[tauri::command]
+pub fn save_config(state: tauri::State<'_, Arc<AppShared>>, mut new_cfg: AppConfig) -> Result<(), String> {
+    new_cfg.diarize_threshold = new_cfg.diarize_threshold.clamp(0.30, 0.80);
+    let pos_changed = {
+        let old = state.config.lock().unwrap();
+        if old.hud_position == new_cfg.hud_position && new_cfg.hud_x.is_none() {
+            new_cfg.hud_x = old.hud_x;
+            new_cfg.hud_y = old.hud_y;
+            false
+        } else if old.hud_position != new_cfg.hud_position {
+            new_cfg.hud_x = None;
+            new_cfg.hud_y = None;
+            true
+        } else {
+            false
+        }
+    };
+    new_cfg.save(&state.config_path)?;
+    *state.config.lock().unwrap() = new_cfg;
+    state.hotkey_gen.fetch_add(1, Ordering::Relaxed);
+    if pos_changed {
+        state.hud_pos_gen.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_hotkey_paused(state: tauri::State<'_, Arc<AppShared>>, paused: bool) {
+    state.hotkey_paused.store(paused, Ordering::Relaxed);
+    state.hotkey_gen.fetch_add(1, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn reset_hud_pos(state: tauri::State<'_, Arc<AppShared>>) {
+    {
+        let mut c = state.config.lock().unwrap();
+        c.hud_x = None;
+        c.hud_y = None;
+        let _ = c.save(&state.config_path);
+    }
+    state.hud_pos_gen.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn toggle_dictation_core(shared: &Arc<AppShared>, check_enabled: bool) -> Result<bool, String> {
+    let running = shared.live_state.lock().unwrap().running;
+    if running {
+        stop_live_session(shared, true);
+        Ok(false)
+    } else {
+        let cfg = shared.config.lock().unwrap().clone();
+        if check_enabled && !cfg.dictation_enabled {
+            return Ok(false);
+        }
+        let req = LiveReq {
+            is_dictation: true,
+            source: "mic".to_string(),
+            lang_mode: cfg.dictation_lang.clone(),
+            beam: cfg.dictation_beam.max(1),
+            use_para: false,
+            diarize: false,
+            hotwords: cfg.words_for_profile(&cfg.dictation_hotword_profile),
+        };
+        start_live_session(Arc::clone(shared), req, true)?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub fn toggle_dictation(state: tauri::State<'_, Arc<AppShared>>) -> Result<bool, String> {
+    toggle_dictation_core(&state, false)
+}
+
+#[tauri::command]
+pub fn get_dictation_log(state: tauri::State<'_, Arc<AppShared>>) -> Vec<DictationEntry> {
+    state.dictation_log.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn clear_dictation_log(state: tauri::State<'_, Arc<AppShared>>) {
+    state.dictation_log.lock().unwrap().clear();
+}
+
+#[tauri::command]
+pub fn start_live(state: tauri::State<'_, Arc<AppShared>>, payload: LiveStartDto) -> Result<(), String> {
+    let cfg = state.config.lock().unwrap().clone();
+    let req = LiveReq {
+        is_dictation: false,
+        source: payload.source,
+        lang_mode: payload.lang,
+        beam: payload.beam.max(1),
+        use_para: payload.para,
+        diarize: payload.diarize,
+        hotwords: merge_hotwords(&cfg, &payload.profile, &payload.extra_words),
+    };
+    start_live_session(Arc::clone(&state), req, false)
+}
+
+#[tauri::command]
+pub fn stop_live(state: tauri::State<'_, Arc<AppShared>>) {
+    stop_live_session(&state, false);
+}
+
+#[tauri::command]
+pub fn clear_live(state: tauri::State<'_, Arc<AppShared>>) {
+    let mut st = state.live_state.lock().unwrap();
+    st.transcript.clear();
+    st.partial.clear();
+    st.error.clear();
+    st.reset_pending = true;
+}
+
+#[tauri::command]
+pub fn save_live_archive(state: tauri::State<'_, Arc<AppShared>>) -> Result<String, String> {
+    let text = state.live_state.lock().unwrap().transcript.clone();
+    if text.trim().is_empty() {
+        return Err("متنی برای ذخیره وجود ندارد".to_string());
+    }
+    let (stamp, _) = now_stamp();
+    let out = state.output_subdir("live").join(format!("live-{stamp}.txt"));
+    fs::write(&out, text).map_err(|e| e.to_string())?;
+    Ok(out.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn start_file_job(state: tauri::State<'_, Arc<AppShared>>, payload: FileStartDto) -> Result<(), String> {
+    if payload.files.is_empty() {
+        return Err("فایلی انتخاب نشده است".to_string());
+    }
+    {
+        let mut st = state.file_state.lock().unwrap();
+        if st.running {
+            return Err("پردازش فایل دیگری در حال اجرا است".to_string());
+        }
+        *st = FileState {
+            running: true,
+            phase: "در حال آماده‌سازی...".to_string(),
+            ..Default::default()
+        };
+    }
+    state.file_cancel.store(false, Ordering::Relaxed);
+    let cfg = state.config.lock().unwrap().clone();
+    let req = FileJobReq {
+        files: payload.files.into_iter().map(PathBuf::from).collect(),
+        lang_mode: payload.lang,
+        beam: payload.beam.max(1),
+        use_para: payload.para,
+        save_srt: payload.srt,
+        diarize: payload.diarize,
+        hotwords: merge_hotwords(&cfg, &payload.profile, &payload.extra_words),
+    };
+    let sh = Arc::clone(&state);
+    thread::spawn(move || {
+        let total = req.files.len();
+        for (i, f) in req.files.iter().enumerate() {
+            if sh.file_cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Err(e) = transcribe_single_file(f, &req, &sh, i, total) {
+                sh.file_state.lock().unwrap().error = e;
+                break;
+            }
+        }
+        let mut st = sh.file_state.lock().unwrap();
+        st.running = false;
+        st.done = !sh.file_cancel.load(Ordering::Relaxed) && st.error.is_empty();
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_file_job(state: tauri::State<'_, Arc<AppShared>>) {
+    state.file_cancel.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn get_state(state: tauri::State<'_, Arc<AppShared>>, live_since: usize, file_since: usize) -> serde_json::Value {
+    let mut lv = state.live_state.lock().unwrap();
+    let l_len = lv.transcript.len();
+    let reset = lv.reset_pending || live_since > l_len;
+    lv.reset_pending = false;
+    let (l_delta, l_full) = if reset {
+        ("", lv.transcript.as_str())
+    } else if lv.transcript.is_char_boundary(live_since) {
+        (&lv.transcript[live_since..], "")
+    } else {
+        ("", "")
+    };
+    let lj = serde_json::json!({
+        "running": lv.running,
+        "mode": lv.mode,
+        "active_lang": lv.active_lang,
+        "phase": lv.phase,
+        "level": state.live_level.load(Ordering::Relaxed),
+        "partial": lv.partial,
+        "diarize_active": lv.diarize_active,
+        "error": lv.error,
+        "reset": reset,
+        "total_len": l_len,
+        "delta": l_delta,
+        "full_text": l_full
+    });
+    drop(lv);
+
+    let fl = state.file_state.lock().unwrap();
+    let f_len = fl.transcript.len();
+    let f_delta = if file_since <= f_len && fl.transcript.is_char_boundary(file_since) {
+        &fl.transcript[file_since..]
+    } else {
+        ""
+    };
+    let fj = serde_json::json!({
+        "running": fl.running,
+        "done": fl.done,
+        "phase": fl.phase,
+        "current_file": fl.current_file,
+        "active_lang": fl.active_lang,
+        "progress": fl.progress,
+        "pos_sec": fl.pos_sec,
+        "dur_sec": fl.dur_sec,
+        "rtf": fl.rtf,
+        "saved_path": fl.saved_path,
+        "error": fl.error,
+        "total_len": f_len,
+        "delta": f_delta,
+        "srt": fl.srt
+    });
+    drop(fl);
+
+    let cfg = state.config.lock().unwrap();
+    let d_count = state.dictation_log.lock().unwrap().len();
+    serde_json::json!({
+        "live": lj,
+        "file": fj,
+        "dictation_count": d_count,
+        "dictation_enabled": cfg.dictation_enabled,
+        "hotkey": cfg.hotkey,
+        "hotkey_ok": state.hotkey_ok.load(Ordering::Relaxed)
+    })
+}
+
+#[tauri::command]
+pub fn list_models(state: tauri::State<'_, Arc<AppShared>>) -> serde_json::Value {
+    let items = models::list_status(&state.models_dir);
+    let dl = state.model_dl.lock().unwrap();
+    serde_json::json!({
+        "models": items,
+        "downloading_id": dl.downloading_id,
+        "pct": dl.pct,
+        "error": dl.error
+    })
+}
+
+#[tauri::command]
+pub fn download_model_cmd(state: tauri::State<'_, Arc<AppShared>>, id: String) -> Result<(), String> {
+    {
+        let mut dl = state.model_dl.lock().unwrap();
+        if dl.downloading_id.is_some() {
+            return Err("دانلود مدل دیگری در حال انجام است".to_string());
+        }
+        dl.downloading_id = Some(id.clone());
+        dl.pct = 0;
+        dl.error.clear();
+    }
+    let sh = Arc::clone(&state);
+    thread::spawn(move || {
+        let res = models::download_model(&sh.models_dir, &id, |done, total| {
+            let pct = if total > 0 { ((done * 100) / total).min(100) as u32 } else { 50 };
+            sh.model_dl.lock().unwrap().pct = pct;
+        });
+        let mut dl = sh.model_dl.lock().unwrap();
+        dl.downloading_id = None;
+        if let Err(e) = res {
+            dl.error = e;
+        } else {
+            dl.pct = 100;
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_archive(state: tauri::State<'_, Arc<AppShared>>) -> Vec<ArchiveItem> {
+    let out_dir = PathBuf::from(state.config.lock().unwrap().output_dir.clone());
+    list_archive(&out_dir)
+}
+
+#[tauri::command]
+pub fn pick_files_native() -> Vec<String> {
+    rfd::FileDialog::new()
+        .add_filter("Audio & Video", &["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac", "mp4", "mkv", "webm", "mov", "avi"])
+        .pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect()
+}
+
+#[tauri::command]
+pub fn pick_folder_native(initial: String) -> Option<String> {
+    let mut dlg = rfd::FileDialog::new();
+    if !initial.is_empty() && Path::new(&initial).exists() {
+        dlg = dlg.set_directory(&initial);
+    }
+    dlg.pick_folder().map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn reveal_path(path: String) {
+    sys_platform::reveal_in_explorer(&path);
+}
+
+#[tauri::command]
+pub fn open_file_path(path: String) {
+    sys_platform::open_file_default(&path);
+}
+
+#[tauri::command]
+pub fn save_text_dialog(default_name: String, content: String) -> Result<bool, String> {
+    if let Some(p) = rfd::FileDialog::new().set_file_name(&default_name).save_file() {
+        fs::write(p, content).map_err(|e| e.to_string())?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
