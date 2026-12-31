@@ -378,6 +378,16 @@ impl SpeakerEmbedder for TractCampPlus {
     }
 }
 
+
+/// Thread-safe handle allowing ModelPool to reuse an already-optimized CAM++ ONNX graph instantly
+pub struct SharedEmbedder(pub std::sync::Arc<std::sync::Mutex<TractCampPlus>>);
+
+impl SpeakerEmbedder for SharedEmbedder {
+    fn embed(&mut self, pcm_16k: &[f32]) -> Option<Vec<f32>> {
+        self.0.lock().ok()?.embed(pcm_16k)
+    }
+}
+
 #[cfg(test)]
 mod camp_tests {
     use super::*;

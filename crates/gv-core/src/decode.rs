@@ -71,7 +71,7 @@ impl Resampler {
     }
 }
 
-/// Probe audio/video duration with Symphonia (no ffprobe needed)
+/// Probe audio/video duration with Symphonia (uses time_base first, then sample_rate)
 pub fn probe_duration_native(path: &Path) -> Option<f64> {
     let file = File::open(path).ok()?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -87,10 +87,44 @@ pub fn probe_duration_native(path: &Path) -> Option<f64> {
         .tracks()
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.sample_rate.is_some())?;
-    let sr = track.codec_params.sample_rate? as f64;
-    let frames = track.codec_params.n_frames? as f64;
-    if sr > 0.0 && frames > 0.0 {
-        Some(frames / sr)
+
+    let params = &track.codec_params;
+    if let (Some(n_frames), Some(tb)) = (params.n_frames, params.time_base) {
+        if n_frames > 0 {
+            let t = tb.calc_time(n_frames);
+            let sec = t.seconds as f64 + t.frac;
+            if sec > 0.05 {
+                return Some(sec);
+            }
+        }
+    }
+    if let (Some(sr), Some(frames)) = (params.sample_rate, params.n_frames) {
+        if sr > 0 && frames > 0 {
+            let sec = frames as f64 / sr as f64;
+            if sec > 0.05 {
+                return Some(sec);
+            }
+        }
+    }
+    None
+}
+
+/// Parse `Duration: HH:MM:SS.xx` from `ffmpeg -i <file>` stderr output for accurate progress bars
+pub fn parse_ffmpeg_duration(stderr: &str) -> Option<f64> {
+    let marker = "Duration:";
+    let idx = stderr.find(marker)?;
+    let rest = stderr[idx + marker.len()..].trim_start();
+    let token = rest.split([',', ' ', '\r', '\n']).next()?.trim();
+    if token.eq_ignore_ascii_case("N/A") || token.is_empty() {
+        return None;
+    }
+    let mut parts = token.split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    let total = h * 3600.0 + m * 60.0 + s;
+    if total.is_finite() && total > 0.05 {
+        Some(total)
     } else {
         None
     }

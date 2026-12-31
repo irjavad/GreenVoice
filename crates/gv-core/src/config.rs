@@ -1,3 +1,4 @@
+use crate::themes;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -12,10 +13,13 @@ pub struct HotwordProfile {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: String,
+    pub color_scheme: String,
+    pub font_size: u8,
     pub hotkey: String,
     pub dictation_enabled: bool,
     pub dictation_lang: String,
     pub dictation_beam: usize,
+    pub dictation_paste_mode: bool,
     pub dictation_hotword_profile: String,
     pub hud_enabled: bool,
     pub hud_always_visible: bool,
@@ -32,10 +36,13 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: "light".to_string(),
+            color_scheme: "emerald".to_string(),
+            font_size: 15,
             hotkey: "ctrl+g".to_string(),
             dictation_enabled: true,
             dictation_lang: "fa".to_string(),
             dictation_beam: 4,
+            dictation_paste_mode: false,
             dictation_hotword_profile: String::new(),
             hud_enabled: true,
             hud_always_visible: true,
@@ -60,13 +67,24 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn sanitize(&mut self) {
+        self.theme = if self.theme == "dark" {
+            "dark".to_string()
+        } else {
+            "light".to_string()
+        };
+        self.color_scheme = themes::find_palette(&self.color_scheme).id.to_string();
+        self.font_size = self.font_size.clamp(12, 22);
+        self.diarize_threshold = self.diarize_threshold.clamp(0.30, 0.80);
+    }
+
     pub fn load(path: &Path, default_output: &Path) -> Self {
         if let Ok(raw) = fs::read_to_string(path) {
             if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
                 if cfg.output_dir.trim().is_empty() {
                     cfg.output_dir = default_output.to_string_lossy().to_string();
                 }
-                cfg.diarize_threshold = cfg.diarize_threshold.clamp(0.30, 0.80);
+                cfg.sanitize();
                 return cfg;
             }
         }

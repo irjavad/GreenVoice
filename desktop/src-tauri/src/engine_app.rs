@@ -2,7 +2,7 @@ use crate::audio::open_capture_stream;
 use crate::sys_platform::{self, HudLiveState};
 use gv_core::config::AppConfig;
 use gv_core::decode::{self, Resampler};
-use gv_core::diarize::{Diarizer, SpeakerEmbedder, TractCampPlus};
+use gv_core::diarize::Diarizer;
 use gv_core::engine::{self, ModelPool};
 use gv_core::models;
 use gv_core::tinyasr;
@@ -255,14 +255,11 @@ fn slice_ring(ring: &VecDeque<f32>, ring_start: u64, start_s: f32, end_s: f32) -
 }
 
 fn build_diarizer(shared: &AppShared, threshold: f32) -> Diarizer {
-    let embedder: Option<Box<dyn SpeakerEmbedder>> = models::resolve_model_path(
+    shared.pool.build_diarizer(
         &shared.models_dir,
         shared.bundled_models_dir.as_deref(),
-        "campplus.onnx",
+        threshold,
     )
-    .and_then(|p| TractCampPlus::load(&p).ok())
-    .map(|m| Box::new(m) as Box<dyn SpeakerEmbedder>);
-    Diarizer::new(embedder, threshold)
 }
 
 pub fn stop_live_session(shared: &AppShared, with_beep: bool) {

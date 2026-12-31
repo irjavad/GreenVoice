@@ -1,5 +1,5 @@
 use gv_core::decode;
-use gv_core::diarize::{Diarizer, SpeakerEmbedder, TractCampPlus};
+use gv_core::diarize::Diarizer;
 use gv_core::engine::{self, ModelPool};
 use gv_core::models;
 use gv_core::tinyasr;
@@ -89,10 +89,7 @@ fn slice_ring(ring: &VecDeque<f32>, ring_start: u64, start_s: f32, end_s: f32) -
 }
 
 fn build_diarizer(models_dir: &Path, threshold: f32) -> Diarizer {
-    let embedder: Option<Box<dyn SpeakerEmbedder>> = TractCampPlus::load(&models_dir.join("campplus.onnx"))
-        .ok()
-        .map(|m| Box::new(m) as Box<dyn SpeakerEmbedder>);
-    Diarizer::new(embedder, threshold)
+    rt().pool.build_diarizer(models_dir, None, threshold)
 }
 
 #[unsafe(no_mangle)]
