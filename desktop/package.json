@@ -1,7 +1,7 @@
 {
   "name": "green-voice-desktop",
   "private": true,
-  "version": "4.5.0",
+  "version": "4.5.1",
   "scripts": {
     "tauri": "tauri"
   },

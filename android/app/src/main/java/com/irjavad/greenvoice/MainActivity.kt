@@ -651,7 +651,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         }
         titleCol.addView(headerTitleTv)
         titleCol.addView(TextView(this).apply {
-            text = "v4.5 · آفلاین صدا به متن، کتابخانه و قفل گوینده"
+            text = "v4.5.1 · آفلاین صدا به متن، کتابخانه و قفل گوینده"
             setTextColor(tokens.muted)
             textSize = 11f
             typeface = ThemeSystem.fontMedium(this@MainActivity)
@@ -1027,7 +1027,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         }
         val prefs = getSharedPreferences("gv_prefs", MODE_PRIVATE)
         val beam = if (liveFast) 1 else 4
-        val thresh = prefs.getFloat("diarize_threshold", 0.50f)
+        val thresh = prefs.getFloat("diarize_threshold", 0.42f)
         val globalHw = prefs.getString("hotwords", "") ?: ""
         val hotwords = LibraryStore.combinedHotwords(this, globalHw, liveTargetFolderId)
 
@@ -1042,7 +1042,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
                 val dir = ModelManager.ensureUnpacked(this)
                 NativeEngine.nativeInit(dir.absolutePath)
                 VoiceprintStore.ensureInit(this)
-                val vpThresh = prefs.getFloat("vp_threshold", 0.48f)
+                val vpThresh = prefs.getFloat("vp_threshold", 0.44f)
                 NativeEngine.nativeSetSpeakerOptions(liveMaxSpeakers, liveVoiceprintId, vpThresh)
                 lastLiveSpkCount = -1; lastLiveLockedSpk = -1; lastLiveLockedName = ""
                 val err = NativeEngine.nativeLiveStart(liveLang, beam, livePara, liveDiarize, thresh, hotwords)
@@ -1359,7 +1359,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         val uri = pickedUri ?: run { toast("ابتدا یک فایل صوتی یا ویدیویی انتخاب کنید"); return }
         val prefs = getSharedPreferences("gv_prefs", MODE_PRIVATE)
         val beam = if (fileFast) 1 else 4
-        val thresh = prefs.getFloat("diarize_threshold", 0.50f)
+        val thresh = prefs.getFloat("diarize_threshold", 0.42f)
         val globalHw = prefs.getString("hotwords", "") ?: ""
         val hotwords = LibraryStore.combinedHotwords(this, globalHw, fileTargetFolderId)
 
@@ -1421,7 +1421,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
                     fileNeoBar?.setProgressState(0f, indeterminate = false, label = "0%")
                 }
 
-                val vpThresh = prefs.getFloat("vp_threshold", 0.48f)
+                val vpThresh = prefs.getFloat("vp_threshold", 0.44f)
                 NativeEngine.nativeSetSpeakerOptions(fileMaxSpeakers, "", vpThresh)
                 val err = NativeEngine.nativeStartFileJob(
                     file.absolutePath, isRaw, true, fileLang, beam, filePara, fileDiarize, thresh, hotwords
@@ -1788,7 +1788,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
 
         val asrCard = makeCard()
         asrCard.addView(makeTitle("تنظیمات موتور و کلیدواژه‌های عمومی"))
-        val threshVal = prefs.getFloat("diarize_threshold", 0.50f)
+        val threshVal = prefs.getFloat("diarize_threshold", 0.42f)
         val thLbl = TextView(this).apply {
             text = "حساسیت تفکیک گوینده (CAM++): ${String.format(Locale.US, "%.2f", threshVal)}"
             setTextColor(tokens.text); textSize = 13f; typeface = ThemeSystem.fontBold(this@MainActivity)

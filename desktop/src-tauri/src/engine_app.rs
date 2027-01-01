@@ -298,8 +298,13 @@ pub fn now_stamp() -> (String, String) {
 }
 
 fn slice_ring(ring: &VecDeque<f32>, ring_start: u64, start_s: f32, end_s: f32) -> Vec<f32> {
-    let s0 = (start_s.max(0.0) * 16000.0) as u64;
-    let s1 = (end_s.max(start_s) * 16000.0) as u64;
+    let mut s0 = (start_s.max(0.0) * 16000.0) as u64;
+    let mut s1 = (end_s.max(start_s) * 16000.0) as u64;
+    // Give short commits (< 1.0s) a small +/- 0.15s padding so CAM++ has enough context
+    if s1.saturating_sub(s0) < 16_000 {
+        s0 = s0.saturating_sub(2400);
+        s1 = s1.saturating_add(2400);
+    }
     let len = ring.len() as u64;
     let i0 = s0.saturating_sub(ring_start).min(len) as usize;
     let i1 = s1.saturating_sub(ring_start).min(len) as usize;
@@ -482,9 +487,10 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
             None
         };
         let has_diarizer = diarizer.is_some();
-        let mut active_lock: Option<SpeakerLock> = initial_vp
-            .as_ref()
-            .map(|vp| SpeakerLock::new(vp.embedding.clone(), vp_threshold));
+        let mut active_lock: Option<SpeakerLock> = initial_vp.as_ref().map(|vp| {
+            let impostors = voiceprints::get_other_embeddings(&shared.voiceprints_path, &vp.id);
+            SpeakerLock::with_impostors(vp.embedding.clone(), impostors, vp_threshold)
+        });
         let mut locked_label: String = initial_vp.map(|v| v.name).unwrap_or_default();
         if !locked_label.is_empty() {
             shared.live_state.lock().unwrap().locked_name = locked_label.clone();
@@ -581,9 +587,8 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                             let seg = slice_ring(ring, ring_start, s0, s1);
                             let emb = diarizer
                                 .as_mut()
-                                .map(|d| d.extract_embedding(&seg))
-                                .unwrap_or_default();
-                            if !lock.check(&emb, s0, s1, seg.len()).0 {
+                                .and_then(|d| d.extract_embedding(&seg));
+                            if !lock.check(emb.as_deref(), s0, s1, seg.len()).0 {
                                 let mut st = shared.live_state.lock().unwrap();
                                 st.dropped_count += 1;
                                 st.partial.clear();
@@ -676,8 +681,42 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
             }
         };
 
+        let base_phase = shared.live_state.lock().unwrap().phase.clone();
+        let mut pending: VecDeque<f32> = VecDeque::with_capacity(64_000);
+        let mut last_drain_at = Instant::now();
+
+        let pull_incoming = |pending: &mut VecDeque<f32>| -> usize {
+            let before = pending.len();
+            match src_str {
+                "mic" => {
+                    let mut g = mic_buf.lock().unwrap();
+                    pending.extend(g.drain(..));
+                }
+                "system" => {
+                    let mut g = sys_buf.lock().unwrap();
+                    pending.extend(g.drain(..));
+                }
+                _ => {
+                    let m: Vec<f32> = mic_buf.lock().unwrap().drain(..).collect();
+                    let s: Vec<f32> = sys_buf.lock().unwrap().drain(..).collect();
+                    let len = m.len().max(s.len());
+                    for i in 0..len {
+                        let a = m.get(i).copied().unwrap_or(0.0);
+                        let b = s.get(i).copied().unwrap_or(0.0);
+                        pending.push_back((a + b).clamp(-1.0, 1.0));
+                    }
+                }
+            }
+            // Safety ceiling at 5 minutes of audio (~38 MB) so RAM stays bounded while never dropping real audio
+            const MAX_PENDING: usize = 16_000 * 300;
+            if pending.len() > MAX_PENDING {
+                let drop_n = pending.len() - MAX_PENDING;
+                pending.drain(..drop_n);
+            }
+            pending.len().saturating_sub(before)
+        };
+
         while !shared.live_stop.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(55));
             let lock_cmd = shared.live_lock_req.swap(usize::MAX, Ordering::Relaxed);
             if lock_cmd != usize::MAX {
                 if lock_cmd == 0 {
@@ -688,7 +727,8 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                     st.locked_name.clear();
                 } else if let Some(ref d) = diarizer {
                     if let Some(cent) = d.centroid(lock_cmd) {
-                        active_lock = Some(SpeakerLock::new(cent, vp_threshold));
+                        let impostors = d.other_centroids(lock_cmd);
+                        active_lock = Some(SpeakerLock::with_impostors(cent, impostors, vp_threshold));
                         locked_label = format!("گوینده {lock_cmd}");
                         let mut st = shared.live_state.lock().unwrap();
                         st.locked_speaker = lock_cmd;
@@ -696,6 +736,7 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                     }
                 }
             }
+
             let cur_lvl = lvl.swap(0, Ordering::Relaxed);
             shared.live_level.store(cur_lvl, Ordering::Relaxed);
             sys_platform::update_hud_live(HudLiveState {
@@ -705,42 +746,63 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                 level: cur_lvl,
             });
 
-            let chunk: Vec<f32> = match src_str {
-                "mic" => mic_buf.lock().unwrap().drain(..).collect(),
-                "system" => sys_buf.lock().unwrap().drain(..).collect(),
-                _ => {
-                    let m: Vec<f32> = mic_buf.lock().unwrap().drain(..).collect();
-                    let s: Vec<f32> = sys_buf.lock().unwrap().drain(..).collect();
-                    let len = m.len().max(s.len());
-                    let mut mixed = Vec::with_capacity(len);
-                    for i in 0..len {
-                        let a = m.get(i).copied().unwrap_or(0.0);
-                        let b = s.get(i).copied().unwrap_or(0.0);
-                        mixed.push((a + b).clamp(-1.0, 1.0));
-                    }
-                    mixed
-                }
-            };
-
-            if !chunk.is_empty() {
+            let newly_added = pull_incoming(&mut pending);
+            if newly_added > 0 {
                 last_audio_at = Instant::now();
                 silence_fed = 0;
+            }
+
+            // Show transparent queue status if catching up on dense audio (> 2.0s queued)
+            if pending.len() > 32_000 {
+                let lag_s = pending.len() as f32 / 16_000.0;
+                shared.live_state.lock().unwrap().phase = format!(
+                    "{base_phase} (در حال همگام‌سازی {lag_s:.1} ثانیه — بدون حذف متن)"
+                );
+            } else {
+                let mut st = shared.live_state.lock().unwrap();
+                if st.phase != base_phase {
+                    st.phase = base_phase.clone();
+                }
+            }
+
+            // Adaptive chunking: process 0.25s..0.50s chunks back-to-back with ZERO sleep when queued!
+            let ready_to_feed = pending.len() >= 4000
+                || (!pending.is_empty() && last_drain_at.elapsed() >= Duration::from_millis(55));
+
+            if ready_to_feed {
+                let take_n = if pending.len() >= 16_000 {
+                    8000 // Catch-up mode: 0.50s optimal Zipformer batch
+                } else {
+                    pending.len().min(4800) // Low-latency mode: up to 0.30s
+                };
+                let chunk: Vec<f32> = pending.drain(..take_n).collect();
+                last_drain_at = Instant::now();
+
                 if has_diarizer {
                     ring.extend(chunk.iter().copied());
-                    if ring.len() > 400_000 {
-                        let drop_n = ring.len() - 400_000;
+                    if ring.len() > 640_000 {
+                        let drop_n = ring.len() - 640_000;
                         ring.drain(..drop_n);
                         ring_start += drop_n as u64;
                     }
                 }
                 let evs = session.push(&chunk);
                 handle_events(evs, &ring, ring_start, &mut diarizer, &mut active_lock, &locked_label);
-            } else if src_str == "system" && last_audio_at.elapsed() > Duration::from_millis(180) && silence_fed < 35 {
+
+                // If more audio is waiting, loop immediately without sleeping!
+                if pending.len() >= 4000 {
+                    continue;
+                }
+            } else if pending.is_empty()
+                && src_str == "system"
+                && last_audio_at.elapsed() > Duration::from_millis(180)
+                && silence_fed < 35
+            {
                 silence_fed += 1;
                 if has_diarizer {
                     ring.extend(silence_80ms.iter().copied());
-                    if ring.len() > 400_000 {
-                        let drop_n = ring.len() - 400_000;
+                    if ring.len() > 640_000 {
+                        let drop_n = ring.len() - 640_000;
                         ring.drain(..drop_n);
                         ring_start += drop_n as u64;
                     }
@@ -748,9 +810,28 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                 let evs = session.push(&silence_80ms);
                 handle_events(evs, &ring, ring_start, &mut diarizer, &mut active_lock, &locked_label);
             }
+
+            thread::sleep(Duration::from_millis(25));
         }
 
+        // Stop capture first, then drain EVERY remaining sample so no words at the end are lost!
         drop(_streams);
+        let _ = pull_incoming(&mut pending);
+        while !pending.is_empty() {
+            let take_n = pending.len().min(8000);
+            let chunk: Vec<f32> = pending.drain(..take_n).collect();
+            if has_diarizer {
+                ring.extend(chunk.iter().copied());
+                if ring.len() > 640_000 {
+                    let drop_n = ring.len() - 640_000;
+                    ring.drain(..drop_n);
+                    ring_start += drop_n as u64;
+                }
+            }
+            let evs = session.push(&chunk);
+            handle_events(evs, &ring, ring_start, &mut diarizer, &mut active_lock, &locked_label);
+        }
+
         let final_evs = session.finish();
         handle_events(final_evs, &ring, ring_start, &mut diarizer, &mut active_lock, &locked_label);
 

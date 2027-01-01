@@ -113,8 +113,12 @@ fn parse_hotwords(csv: &str) -> Vec<String> {
 }
 
 fn slice_ring(ring: &VecDeque<f32>, ring_start: u64, start_s: f32, end_s: f32) -> Vec<f32> {
-    let s0 = (start_s.max(0.0) * 16000.0) as u64;
-    let s1 = (end_s.max(start_s) * 16000.0) as u64;
+    let mut s0 = (start_s.max(0.0) * 16000.0) as u64;
+    let mut s1 = (end_s.max(start_s) * 16000.0) as u64;
+    if s1.saturating_sub(s0) < 16_000 {
+        s0 = s0.saturating_sub(2400);
+        s1 = s1.saturating_add(2400);
+    }
     let len = ring.len() as u64;
     let i0 = s0.saturating_sub(ring_start).min(len) as usize;
     let i1 = s1.saturating_sub(ring_start).min(len) as usize;
@@ -258,9 +262,10 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
             None
         };
 
-        let mut active_lock: Option<SpeakerLock> = initial_vp
-            .as_ref()
-            .map(|vp| SpeakerLock::new(vp.embedding.clone(), spk_opts.lock_threshold));
+        let mut active_lock: Option<SpeakerLock> = initial_vp.as_ref().map(|vp| {
+            let impostors = voiceprints::get_other_embeddings(&vp_path, &vp.id);
+            SpeakerLock::with_impostors(vp.embedding.clone(), impostors, spk_opts.lock_threshold)
+        });
         let mut locked_speaker_num: usize = 0;
         let mut locked_name: String = initial_vp.map(|v| v.name).unwrap_or_default();
         let mut dropped_count: usize = 0;
@@ -284,7 +289,8 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
                         })));
                     } else if let Some(ref d) = diarizer {
                         if let Some(cent) = d.centroid(spk_num) {
-                            active_lock = Some(SpeakerLock::new(cent, spk_opts.lock_threshold));
+                            let impostors = d.other_centroids(spk_num);
+                            active_lock = Some(SpeakerLock::with_impostors(cent, impostors, spk_opts.lock_threshold));
                             locked_speaker_num = spk_num;
                             locked_name = format!("گوینده {spk_num}");
                             let _ = reply.send(ok_json(&serde_json::json!({
@@ -328,9 +334,8 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
                                     let seg = slice_ring(&ring, ring_start, s0, s1);
                                     let emb = diarizer
                                         .as_mut()
-                                        .map(|d| d.extract_embedding(&seg))
-                                        .unwrap_or_default();
-                                    let (matched, _sim) = lock.check(&emb, s0, s1, seg.len());
+                                        .and_then(|d| d.extract_embedding(&seg));
+                                    let (matched, _sim) = lock.check(emb.as_deref(), s0, s1, seg.len());
                                     if !matched {
                                         dropped_count += 1;
                                         continue;
@@ -413,9 +418,8 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
                                 let seg = slice_ring(&ring, ring_start, s0, s1);
                                 let emb = diarizer
                                     .as_mut()
-                                    .map(|d| d.extract_embedding(&seg))
-                                    .unwrap_or_default();
-                                if !lock.check(&emb, s0, s1, seg.len()).0 {
+                                    .and_then(|d| d.extract_embedding(&seg));
+                                if !lock.check(emb.as_deref(), s0, s1, seg.len()).0 {
                                     continue;
                                 }
                             }

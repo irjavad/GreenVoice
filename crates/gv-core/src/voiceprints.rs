@@ -146,6 +146,15 @@ pub fn get_voiceprint(path: &Path, id: &str) -> Option<Voiceprint> {
     load_all(path).into_iter().find(|v| v.id == id)
 }
 
+/// Return all OTHER enrolled voiceprints' embeddings to act as competitive contrast/impostors
+pub fn get_other_embeddings(path: &Path, exclude_id: &str) -> Vec<Vec<f32>> {
+    load_all(path)
+        .into_iter()
+        .filter(|v| v.id != exclude_id && !v.embedding.is_empty())
+        .map(|v| v.embedding)
+        .collect()
+}
+
 pub fn enroll_voiceprint(
     path: &Path,
     name: &str,

@@ -546,17 +546,17 @@ object SpeakerUi {
         renderList()
 
         // Lock Sensitivity Slider
-        val curVpTh = prefs.getFloat("vp_threshold", 0.48f)
+        val curVpTh = prefs.getFloat("vp_threshold", 0.44f)
         val thLbl = TextView(ctx).apply {
             text = "حساسیت قفل گوینده: ${lockSensitivityLabel(curVpTh)}"
             setTextColor(tokens.text); textSize = 12.5f; typeface = ThemeSystem.fontBold(ctx)
         }
         val seek = SeekBar(ctx).apply {
-            max = 30
-            progress = ((curVpTh - 0.35f) * 100f).toInt().coerceIn(0, 30)
+            max = 45
+            progress = ((curVpTh - 0.25f) * 100f).toInt().coerceIn(0, 45)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    val v = 0.35f + p / 100f
+                    val v = 0.25f + p / 100f
                     thLbl.text = "حساسیت قفل گوینده: ${lockSensitivityLabel(v)}"
                     prefs.edit().putFloat("vp_threshold", v).apply()
                 }

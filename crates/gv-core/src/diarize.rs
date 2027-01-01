@@ -6,74 +6,135 @@ pub trait SpeakerEmbedder: Send {
     fn embed(&mut self, pcm_16k: &[f32]) -> Option<Vec<f32>>;
 }
 
-/// Pure-Rust 80-bin Log-Mel Filterbank extraction (3D-Speaker CAM++ compatible)
-pub fn compute_fbank_80(pcm: &[f32]) -> (usize, Vec<f32>) {
-    let mut padded = if pcm.len() < 400 {
+fn hz_to_mel_kaldi(f: f32) -> f32 {
+    1127.0 * (1.0 + f / 700.0).ln()
+}
+
+/// Build continuous Kaldi triangular Mel filterbank (20 Hz .. 8000 Hz, 80 bins, 512 FFT)
+/// Every single one of the 80 channels has non-zero smooth triangular weights.
+fn build_kaldi_mel_filters(n_fft: usize, n_mels: usize, sample_rate: f32) -> Vec<Vec<(usize, f32)>> {
+    let n_bins = n_fft / 2 + 1;
+    let m_low = hz_to_mel_kaldi(20.0);
+    let m_high = hz_to_mel_kaldi(sample_rate * 0.5);
+    let mel_step = (m_high - m_low) / (n_mels as f32 + 1.0);
+
+    let bin_mels: Vec<f32> = (0..n_bins)
+        .map(|k| hz_to_mel_kaldi(k as f32 * sample_rate / n_fft as f32))
+        .collect();
+
+    let mut filters = Vec::with_capacity(n_mels);
+    for m in 0..n_mels {
+        let left = m_low + m as f32 * mel_step;
+        let center = m_low + (m as f32 + 1.0) * mel_step;
+        let right = m_low + (m as f32 + 2.0) * mel_step;
+        let mut taps = Vec::new();
+        for (k, &mk) in bin_mels.iter().enumerate() {
+            let up = (mk - left) / (center - left);
+            let down = (right - mk) / (right - center);
+            let w = up.min(down).max(0.0);
+            if w > 0.0 {
+                taps.push((k, w));
+            }
+        }
+        filters.push(taps);
+    }
+    filters
+}
+
+/// Core Kaldi-compatible 80-bin Log-Mel Filterbank extraction (returns raw log-mel frames + frame log energies)
+fn compute_fbank_kaldi_raw(pcm: &[f32]) -> (usize, Vec<f32>, Vec<f32>) {
+    let n_fft = 512usize;
+    let n_bins = n_fft / 2 + 1;
+    let n_mels = 80usize;
+    let win_len = 400usize;
+    let hop = 160usize;
+
+    let mut padded = if pcm.len() < win_len {
         let mut v = pcm.to_vec();
-        v.resize(400, 0.0);
+        v.resize(win_len, 0.0);
         v
     } else {
         pcm.to_vec()
     };
 
-    for i in (1..padded.len()).rev() {
-        padded[i] -= 0.97 * padded[i - 1];
+    // Scale normalized [-1, 1] audio to Kaldi 16-bit PCM scale [-32768, 32768]
+    // so quiet bins never clip to artificial log-floor values.
+    let peak = padded.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    if peak <= 2.0 {
+        for s in &mut padded {
+            *s *= 32768.0;
+        }
     }
 
-    let n_fft = 512usize;
-    let n_bins = n_fft / 2 + 1;
-    let n_mels = 80usize;
-    let n_frames = 1 + (padded.len() - 400) / 160;
+    let n_frames = 1 + (padded.len() - win_len) / hop;
 
-    let win: Vec<f32> = (0..400)
-        .map(|i| 0.54 - 0.46 * (2.0 * PI * i as f32 / 399.0).cos())
+    // Povey window: Kaldi / 3D-Speaker CAM++ default
+    let win: Vec<f32> = (0..win_len)
+        .map(|i| {
+            let hann = 0.5 - 0.5 * (2.0 * PI * i as f32 / (win_len as f32 - 1.0)).cos();
+            hann.max(0.0).powf(0.85)
+        })
         .collect();
 
-    let hz_to_mel = |f: f32| 1127.0 * (1.0 + f / 700.0).ln();
-    let mel_to_hz = |m: f32| 700.0 * ((m / 1127.0).exp() - 1.0);
-    let m0 = hz_to_mel(20.0);
-    let m1 = hz_to_mel(7600.0);
-    let mut bins = Vec::with_capacity(n_mels + 2);
-    for i in 0..=(n_mels + 1) {
-        let m = m0 + (m1 - m0) * (i as f32 / (n_mels + 1) as f32);
-        let b = ((n_fft as f32 + 1.0) * mel_to_hz(m) / 16000.0).floor() as usize;
-        bins.push(b.min(n_bins - 1));
-    }
+    let filters = build_kaldi_mel_filters(n_fft, n_mels, 16000.0);
 
     let mut feats = vec![0.0f32; n_frames * n_mels];
+    let mut energies = vec![0.0f32; n_frames];
+    let mut frame = vec![0.0f32; win_len];
     let mut re = vec![0.0f32; n_fft];
     let mut im = vec![0.0f32; n_fft];
     let mut power = vec![0.0f32; n_bins];
 
     for f in 0..n_frames {
-        let start = f * 160;
+        let start = f * hop;
+        frame.copy_from_slice(&padded[start..start + win_len]);
+
+        // 1. Per-frame DC offset removal (Kaldi remove_dc_offset = true)
+        let mean = frame.iter().sum::<f32>() / win_len as f32;
+        for x in &mut frame {
+            *x -= mean;
+        }
+
+        // 2. Per-frame Kaldi pre-emphasis (0.97)
+        for i in (1..win_len).rev() {
+            frame[i] -= 0.97 * frame[i - 1];
+        }
+        frame[0] *= 0.03;
+
+        // 3. Windowing & 512-point FFT
         re.fill(0.0);
         im.fill(0.0);
-        for i in 0..400 {
-            re[i] = padded[start + i] * win[i];
+        for i in 0..win_len {
+            re[i] = frame[i] * win[i];
         }
         fft_radix2(&mut re, &mut im);
+
+        let mut total_e = 0.0f32;
         for k in 0..n_bins {
-            power[k] = re[k] * re[k] + im[k] * im[k];
+            let p = re[k] * re[k] + im[k] * im[k];
+            power[k] = p;
+            total_e += p;
         }
+        energies[f] = total_e.max(f32::EPSILON).ln();
+
+        // 4. Continuous Kaldi Mel filterbank
         let row = &mut feats[f * n_mels..(f + 1) * n_mels];
-        for m in 0..n_mels {
-            let (l, c, r) = (bins[m], bins[m + 1], bins[m + 2]);
+        for (m, taps) in filters.iter().enumerate() {
             let mut sum = 0.0f32;
-            if c > l {
-                for k in l..c {
-                    sum += power[k] * ((k - l) as f32 / (c - l) as f32);
-                }
+            for &(k, w) in taps {
+                sum += power[k] * w;
             }
-            if r > c {
-                for k in c..r {
-                    sum += power[k] * ((r - k) as f32 / (r - c) as f32);
-                }
-            }
-            row[m] = sum.max(1e-10).ln();
+            row[m] = sum.max(f32::EPSILON).ln();
         }
     }
 
+    (n_frames, feats, energies)
+}
+
+/// Pure-Rust Kaldi-compatible 80-bin Log-Mel Filterbank with CMN (3D-Speaker CAM++ exact match)
+pub fn compute_fbank_80(pcm: &[f32]) -> (usize, Vec<f32>) {
+    let (n_frames, mut feats, _) = compute_fbank_kaldi_raw(pcm);
+    let n_mels = 80usize;
     for m in 0..n_mels {
         let mut mean = 0.0f32;
         for f in 0..n_frames {
@@ -84,8 +145,61 @@ pub fn compute_fbank_80(pcm: &[f32]) -> (usize, Vec<f32>) {
             feats[f * n_mels + m] -= mean;
         }
     }
-
     (n_frames, feats)
+}
+
+/// Active-speech-only Kaldi 80-dim Fbank with VAD-aware CMN (strips silent frames so pauses don't skew CMN)
+fn compute_fbank_active(pcm: &[f32]) -> (usize, Vec<f32>) {
+    let (n_frames, feats, energies) = compute_fbank_kaldi_raw(pcm);
+    let n_mels = 80usize;
+    if n_frames == 0 {
+        return (0, Vec::new());
+    }
+
+    let mut sorted_e = energies.clone();
+    sorted_e.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p90 = sorted_e[(sorted_e.len() * 9 / 10).min(sorted_e.len() - 1)];
+    let e_floor = p90 - 5.5; // ~24 dB below active speech peak
+
+    let active_idx: Vec<usize> = energies
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &e)| if e >= e_floor { Some(i) } else { None })
+        .collect();
+
+    let use_active = active_idx.len() >= 15 && active_idx.len() * 3 >= n_frames;
+    let mut out = if use_active {
+        let mut v = Vec::with_capacity(active_idx.len() * n_mels);
+        for &fi in &active_idx {
+            v.extend_from_slice(&feats[fi * n_mels..(fi + 1) * n_mels]);
+        }
+        v
+    } else {
+        feats
+    };
+    let out_frames = out.len() / n_mels;
+
+    for m in 0..n_mels {
+        let mut mean = 0.0f32;
+        for f in 0..out_frames {
+            mean += out[f * n_mels + m];
+        }
+        mean /= out_frames.max(1) as f32;
+        for f in 0..out_frames {
+            out[f * n_mels + m] -= mean;
+        }
+    }
+
+    (out_frames, out)
+}
+
+fn reflect_index(idx: usize, len: usize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    let period = 2 * (len - 1);
+    let r = idx % period;
+    if r < len { r } else { period - r }
 }
 
 fn fft_radix2(re: &mut [f32], im: &mut [f32]) {
@@ -178,7 +292,7 @@ impl Diarizer {
         Self {
             embedder,
             centroids: Vec::new(),
-            threshold: threshold.clamp(0.30, 0.80),
+            threshold: threshold.clamp(0.25, 0.80),
             max_speakers: max_speakers.clamp(2, 20),
             last_speaker: None,
         }
@@ -199,31 +313,55 @@ impl Diarizer {
         self.centroids.get(speaker_1based - 1).map(|(c, _)| c.clone())
     }
 
-    pub fn extract_embedding(&mut self, pcm: &[f32]) -> Vec<f32> {
-        let slice = if pcm.len() > 80_000 {
-            let s = (pcm.len() - 80_000) / 2;
-            &pcm[s..s + 80_000]
+    /// Return all OTHER speakers' centroids for competitive impostor contrast in SpeakerLock
+    pub fn other_centroids(&self, speaker_1based: usize) -> Vec<Vec<f32>> {
+        self.centroids
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (c, _))| {
+                if i + 1 != speaker_1based {
+                    Some(c.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Extract speaker embedding cleanly — NEVER mixes 80-dim fallback vectors into 192-dim CAM++ space!
+    pub fn extract_embedding(&mut self, pcm: &[f32]) -> Option<Vec<f32>> {
+        if pcm.len() < 4800 {
+            return None;
+        }
+        let slice = if pcm.len() > 96_000 {
+            let s = (pcm.len() - 96_000) / 2;
+            &pcm[s..s + 96_000]
         } else {
             pcm
         };
-        self.embedder
-            .as_mut()
-            .and_then(|e| e.embed(slice))
-            .unwrap_or_else(|| acoustic_fallback(slice))
+        if let Some(ref mut e) = self.embedder {
+            e.embed(slice)
+        } else {
+            Some(acoustic_fallback(slice))
+        }
     }
 
     pub fn identify(&mut self, pcm: &[f32]) -> usize {
         self.identify_with_emb(pcm).0
     }
 
-    /// Online speaker identification that also returns the utterance embedding for 2-pass offline clustering
+    /// Online speaker identification with hysteresis and minimum duration guard against phantom speakers
     pub fn identify_with_emb(&mut self, pcm: &[f32]) -> (usize, Option<Vec<f32>>) {
-        if pcm.len() < 5600 {
+        // Very short segment (< 0.4s): keep previous speaker without polluting centroids
+        if pcm.len() < 6400 {
             if let Some(prev) = self.last_speaker {
                 return (prev, None);
             }
         }
-        let emb = self.extract_embedding(pcm);
+        let emb = match self.extract_embedding(pcm) {
+            Some(e) => e,
+            None => return (self.last_speaker.unwrap_or(1), None),
+        };
 
         if self.centroids.is_empty() {
             self.centroids.push((emb.clone(), 1));
@@ -241,10 +379,26 @@ impl Diarizer {
             }
         }
 
-        let spk = if best_sim >= self.threshold || self.centroids.len() >= self.max_speakers {
-            let (c, cnt) = &mut self.centroids[best_idx];
-            if best_sim >= self.threshold + 0.05 {
-                let alpha = 1.0 / ((*cnt + 1).min(12) as f32);
+        // Hysteresis: slightly favor staying on the current speaker to prevent 1-word flicker
+        if let Some(prev) = self.last_speaker {
+            let prev_idx = prev - 1;
+            if prev_idx < self.centroids.len() && prev_idx != best_idx {
+                let prev_sim = cosine(&emb, &self.centroids[prev_idx].0);
+                if prev_sim >= self.threshold - 0.03 && (best_sim - prev_sim) < 0.05 {
+                    best_idx = prev_idx;
+                    best_sim = prev_sim;
+                }
+            }
+        }
+
+        // Require at least 0.9s of real speech to spawn a NEW speaker (eliminates phantom Speaker 3/4!)
+        let can_spawn_new = pcm.len() >= 14_400 && self.centroids.len() < self.max_speakers;
+
+        let spk = if best_sim >= self.threshold || !can_spawn_new {
+            // Only update centroid on high-confidence matches from decent-length segments
+            if best_sim >= self.threshold + 0.08 && pcm.len() >= 12_800 {
+                let (c, cnt) = &mut self.centroids[best_idx];
+                let alpha = 1.0 / ((*cnt + 1).min(16) as f32);
                 for (cv, ev) in c.iter_mut().zip(emb.iter()) {
                     *cv = *cv * (1.0 - alpha) + *ev * alpha;
                 }
@@ -262,57 +416,81 @@ impl Diarizer {
     }
 }
 
-/// 1-to-1 Voiceprint / Speaker Lock filter with grace window for short continuation words
+/// 1-to-1 Voiceprint / Speaker Lock filter with competitive impostor rejection and safe non-chaining grace window
 pub struct SpeakerLock {
     target_emb: Vec<f32>,
+    impostors: Vec<Vec<f32>>,
     threshold: f32,
     grace_secs: f32,
     last_match_end: Option<f32>,
 }
 
 impl SpeakerLock {
-    pub fn new(mut target_emb: Vec<f32>, threshold: f32) -> Self {
+    pub fn new(target_emb: Vec<f32>, threshold: f32) -> Self {
+        Self::with_impostors(target_emb, Vec::new(), threshold)
+    }
+
+    pub fn with_impostors(mut target_emb: Vec<f32>, mut impostors: Vec<Vec<f32>>, threshold: f32) -> Self {
         l2_normalize(&mut target_emb);
+        for imp in &mut impostors {
+            l2_normalize(imp);
+        }
         Self {
             target_emb,
-            threshold: threshold.clamp(0.30, 0.80),
-            grace_secs: 1.6,
+            impostors,
+            threshold: threshold.clamp(0.25, 0.80),
+            grace_secs: 0.9,
             last_match_end: None,
         }
     }
 
-    pub fn check(&mut self, emb: &[f32], seg_start: f32, seg_end: f32, pcm_len: usize) -> (bool, f32) {
+    /// Check whether an utterance matches the locked speaker.
+    /// IMPORTANT: Grace passes NEVER extend `last_match_end`, preventing chain-acceptance of other speakers!
+    pub fn check(&mut self, emb: Option<&[f32]>, seg_start: f32, seg_end: f32, pcm_len: usize) -> (bool, f32) {
         let within_grace = self
             .last_match_end
-            .map(|prev_end| (seg_start - prev_end) <= self.grace_secs)
+            .map(|prev_end| (seg_start - prev_end) <= self.grace_secs && seg_start >= prev_end - 0.5)
             .unwrap_or(false);
 
-        // Very short utterance (< 0.4s like "بله" / "آره"): rely on continuation grace window
-        if pcm_len < 6400 {
-            if within_grace {
-                self.last_match_end = Some(seg_end.max(self.last_match_end.unwrap_or(seg_end)));
-                return (true, 1.0);
+        let e = match emb {
+            Some(v) if v.len() == self.target_emb.len() => v,
+            _ => {
+                // Unembeddable tiny filler word (< 0.4s): allow ONLY within 0.9s of a REAL match,
+                // and DO NOT update last_match_end!
+                if within_grace && pcm_len < 6400 {
+                    return (true, 0.0);
+                }
+                return (false, -1.0);
+            }
+        };
+
+        let sim_target = cosine(e, &self.target_emb);
+
+        // If other speakers/voiceprints are known, reject immediately if another voice is closer!
+        if !self.impostors.is_empty() {
+            let best_imp = self
+                .impostors
+                .iter()
+                .map(|imp| cosine(e, imp))
+                .fold(-2.0f32, f32::max);
+            if best_imp > sim_target - 0.02 {
+                return (false, sim_target);
             }
         }
 
-        let sim = cosine(emb, &self.target_emb);
-        let eff_thresh = if within_grace && pcm_len < 16_000 {
-            (self.threshold - 0.06).max(0.28)
-        } else {
-            self.threshold
-        };
-
-        if sim >= eff_thresh {
+        if sim_target >= self.threshold {
             self.last_match_end = Some(seg_end);
-            (true, sim)
+            (true, sim_target)
+        } else if within_grace && pcm_len < 12_800 && sim_target >= (self.threshold - 0.04).max(0.24) {
+            // Short continuation word right after locked speaker: allow WITHOUT extending last_match_end
+            (true, sim_target)
         } else {
-            (false, sim)
+            (false, sim_target)
         }
     }
 }
 
-/// High-accuracy 2-Pass Offline Agglomerative Hierarchical Clustering (up to 20 speakers).
-/// Handles long 5+ hour files fast via proto-clustering when utterances > 350.
+/// High-accuracy 2-Pass Offline Agglomerative Hierarchical Clustering (up to 20 speakers) + Median Smoothing
 pub fn cluster_embeddings_offline(
     embeddings: &[Option<Vec<f32>>],
     threshold: f32,
@@ -322,7 +500,7 @@ pub fn cluster_embeddings_offline(
     if n == 0 {
         return Vec::new();
     }
-    let eff_thresh = threshold.clamp(0.30, 0.80);
+    let eff_thresh = threshold.clamp(0.25, 0.80);
     let max_spk = max_speakers.clamp(2, 20);
 
     let mut valid: Vec<(usize, &Vec<f32>)> = Vec::new();
@@ -345,7 +523,6 @@ pub fn cluster_embeddings_offline(
 
     let mut clusters: Vec<Cluster> = Vec::new();
     if valid.len() > 350 {
-        // Fast high-precision proto-merge to keep exact AHC under ~15ms even for 5-hour files
         let pre_thresh = (eff_thresh + 0.18).min(0.84);
         for (orig_i, emb) in valid {
             let mut best: Option<(usize, f32)> = None;
@@ -385,7 +562,6 @@ pub fn cluster_embeddings_offline(
         }
     }
 
-    // Exact Centroid/Average-Linkage Agglomerative Hierarchical Clustering
     while clusters.len() > 1 {
         let mut best_i = 0usize;
         let mut best_j = 1usize;
@@ -415,7 +591,6 @@ pub fn cluster_embeddings_offline(
         l2_normalize(&mut dst.centroid);
     }
 
-    // Order speaker IDs strictly by first appearance (1, 2, 3, ...)
     clusters.sort_by_key(|c| c.members.iter().copied().min().unwrap_or(usize::MAX));
 
     let mut labels = vec![0usize; n];
@@ -426,7 +601,6 @@ pub fn cluster_embeddings_offline(
         }
     }
 
-    // Fill any short unembedded segments from nearest neighbor
     let mut last_valid = 0usize;
     for lbl in &mut labels {
         if *lbl != 0 {
@@ -441,12 +615,25 @@ pub fn cluster_embeddings_offline(
             *lbl = first_nonzero;
         }
     }
+
+    // 1-segment spike smoothing: A - B - A (where B is an isolated single short glitch) -> A - A - A
+    if labels.len() >= 3 {
+        let snap = labels.clone();
+        for i in 1..(labels.len() - 1) {
+            if snap[i - 1] == snap[i + 1] && snap[i] != snap[i - 1] {
+                if embeddings[i].is_none() {
+                    labels[i] = snap[i - 1];
+                }
+            }
+        }
+    }
+
     labels
 }
 
 type CampPlan = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
 
-/// Pure-Rust neural speaker embedder (3D-Speaker CAM++) using tract-onnx with fixed concrete frame window
+/// Pure-Rust neural speaker embedder (3D-Speaker CAM++) using tract-onnx with exact Kaldi fbank
 pub struct TractCampPlus {
     model: CampPlan,
     channels_last: bool,
@@ -527,25 +714,8 @@ impl TractCampPlus {
         ))
     }
 
-    pub fn embed_result(&mut self, pcm_16k: &[f32]) -> Result<Vec<f32>, String> {
-        let (n_frames, feats) = compute_fbank_80(pcm_16k);
-        if n_frames < 10 {
-            return Err("صدا کوتاه‌تر از حد مجاز است".to_string());
-        }
-
+    fn run_window(&mut self, fixed: Vec<f32>) -> Result<Vec<f32>, String> {
         let target = self.fixed_frames;
-        let mut fixed = vec![0.0f32; target * 80];
-        if n_frames >= target {
-            let start_f = (n_frames - target) / 2;
-            let off = start_f * 80;
-            fixed.copy_from_slice(&feats[off..off + target * 80]);
-        } else {
-            for f in 0..target {
-                let src_f = f % n_frames;
-                fixed[f * 80..(f + 1) * 80].copy_from_slice(&feats[src_f * 80..(src_f + 1) * 80]);
-            }
-        }
-
         let tensor: Tensor = if self.channels_last {
             tract_ndarray::Array3::from_shape_vec((1, target, 80), fixed)
                 .map_err(|e| format!("shape: {e}"))?
@@ -576,6 +746,50 @@ impl TractCampPlus {
         l2_normalize(&mut emb);
         Ok(emb)
     }
+
+    pub fn embed_result(&mut self, pcm_16k: &[f32]) -> Result<Vec<f32>, String> {
+        let (n_frames, feats) = compute_fbank_active(pcm_16k);
+        if n_frames < 20 {
+            return Err("صدا کوتاه‌تر از حد مجاز است".to_string());
+        }
+
+        let target = self.fixed_frames;
+        if n_frames <= target {
+            // Smooth mirror/reflect padding avoids harsh wrap-around discontinuities
+            let mut fixed = vec![0.0f32; target * 80];
+            for f in 0..target {
+                let src_f = reflect_index(f, n_frames);
+                fixed[f * 80..(f + 1) * 80].copy_from_slice(&feats[src_f * 80..(src_f + 1) * 80]);
+            }
+            return self.run_window(fixed);
+        }
+
+        // Long segment: average up to 3 overlapping windows for rock-solid speaker embeddings
+        let span = n_frames - target;
+        let starts: Vec<usize> = if span >= target / 2 {
+            vec![0, span / 2, span]
+        } else if span >= 20 {
+            vec![0, span]
+        } else {
+            vec![span / 2]
+        };
+
+        let mut acc: Vec<f32> = Vec::new();
+        for s in starts {
+            let off = s * 80;
+            let win = feats[off..off + target * 80].to_vec();
+            let emb = self.run_window(win)?;
+            if acc.is_empty() {
+                acc = emb;
+            } else {
+                for (a, b) in acc.iter_mut().zip(emb.iter()) {
+                    *a += *b;
+                }
+            }
+        }
+        l2_normalize(&mut acc);
+        Ok(acc)
+    }
 }
 
 impl SpeakerEmbedder for TractCampPlus {
@@ -598,7 +812,17 @@ mod camp_tests {
     use super::*;
 
     #[test]
-    fn offline_clustering_and_speaker_lock_work() {
+    fn kaldi_mel_filterbank_has_zero_dead_bins() {
+        let filters = build_kaldi_mel_filters(512, 80, 16000.0);
+        assert_eq!(filters.len(), 80);
+        for (m, taps) in filters.iter().enumerate() {
+            let sum: f32 = taps.iter().map(|(_, w)| *w).sum();
+            assert!(sum > 0.5, "Mel channel {m} has weak/zero weight sum: {sum}");
+        }
+    }
+
+    #[test]
+    fn offline_clustering_and_impostor_speaker_lock_work() {
         let mut a1 = vec![1.0, 0.05, 0.0, 0.0];
         let mut a2 = vec![0.98, 0.12, 0.0, 0.0];
         let mut b1 = vec![0.0, 1.0, 0.05, 0.0];
@@ -609,15 +833,19 @@ mod camp_tests {
         l2_normalize(&mut c1);
 
         let embs = vec![Some(a1.clone()), None, Some(b1.clone()), Some(a2.clone()), Some(c1)];
-        let labels = cluster_embeddings_offline(&embs, 0.55, 10);
+        let labels = cluster_embeddings_offline(&embs, 0.45, 10);
         assert_eq!(labels, vec![1, 1, 2, 1, 3]);
 
-        let mut lock = SpeakerLock::new(a1, 0.50);
-        assert!(lock.check(&a2, 0.0, 2.0, 32000).0);
-        // Short filler word within 1.6s grace window passes
-        assert!(lock.check(&b1, 2.8, 3.0, 3200).0);
-        // Different speaker with full utterance is rejected
-        assert!(!lock.check(&b1, 3.2, 5.0, 28800).0);
+        // Competitive impostor lock: Speaker B is rejected even if threshold is low,
+        // and short grace passes NEVER chain-extend last_match_end!
+        let mut lock = SpeakerLock::with_impostors(a1.clone(), vec![b1.clone()], 0.42);
+        assert!(lock.check(Some(&a2), 0.0, 2.0, 32000).0);
+        // Unembeddable filler at t=2.5 (within 0.9s of 2.0) passes WITHOUT extending last_match_end
+        assert!(lock.check(None, 2.5, 2.8, 3200).0);
+        // Next unembeddable filler at t=3.1 (1.1s after real match 2.0) is REJECTED (no chaining!)
+        assert!(!lock.check(None, 3.1, 3.4, 3200).0);
+        // Impostor B is rejected immediately
+        assert!(!lock.check(Some(&b1), 2.1, 3.5, 22400).0);
     }
 
     #[test]

@@ -11,8 +11,8 @@ android {
         applicationId = "com.irjavad.greenvoice"
         minSdk = 26
         targetSdk = 34
-        versionCode = 450
-        versionName = "4.5.0"
+        versionCode = 451
+        versionName = "4.5.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
