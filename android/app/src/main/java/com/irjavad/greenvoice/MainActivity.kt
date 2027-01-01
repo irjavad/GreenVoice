@@ -30,6 +30,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -65,6 +66,11 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
     private var livePara = true
     private var liveFast = false
     private var liveTargetFolderId = ""
+    private var liveVoiceprintId = ""
+    private var liveMaxSpeakers = 10
+    private var lastLiveSpkCount = -1
+    private var lastLiveLockedSpk = -1
+    private var lastLiveLockedName = ""
     private var liveTranscriptText = ""
     private var livePartialText = "پیش‌نویس لحظه‌ای هنگام صحبت اینجا ظاهر می‌شود..."
     private val liveStopFlag = AtomicBoolean(false)
@@ -76,6 +82,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
     private var filePara = true
     private var fileFast = false
     private var fileTargetFolderId = ""
+    private var fileMaxSpeakers = 10
     private var pickedUri: Uri? = null
     private var pickedName: String = ""
     private var fileTranscriptText = ""
@@ -110,6 +117,12 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
 
     // Live tab widgets
     private var liveFolderBtn: Button? = null
+    private var liveVpBtn: Button? = null
+    private var liveMaxBtn: Button? = null
+    private var liveLockBar: LinearLayout? = null
+    private var liveLockTitleTv: TextView? = null
+    private var liveDroppedTv: TextView? = null
+    private var liveLockChips: LinearLayout? = null
     private var liveStatusTv: TextView? = null
     private var liveVuMeter: NeoVuMeter? = null
     private var livePartialTv: TextView? = null
@@ -120,6 +133,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
 
     // File tab widgets
     private var fileFolderBtn: Button? = null
+    private var fileMaxBtn: Button? = null
     private var fileNameTv: TextView? = null
     private var fileStageBadgeTv: TextView? = null
     private var fileStatusTv: TextView? = null
@@ -133,6 +147,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
 
     // Bubble & Settings widgets
     private var bubbleHistoryTv: TextView? = null
+    private var bubbleVpBtn: Button? = null
     private var modelsStatusTv: TextView? = null
 
     private val pickFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -185,6 +200,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         tokens = ThemeSystem.current(this)
         modelsReady = ModelManager.isReady(this)
         LibraryStore.ensureInit(this)
+        VoiceprintStore.ensureInit(this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -521,6 +537,67 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         else "📚 پوشه فعال: ${f.icon} ${f.name}$hw"
     }
 
+    private fun vpBtnLabel(prefix: String, vpId: String): String {
+        val nm = VoiceprintStore.findName(this, vpId)
+        return if (nm.isNullOrBlank()) "$prefix: همه صداها" else "$prefix: 🔒 فقط $nm"
+    }
+
+    private fun refreshSpeakerButtons() {
+        val prefs = getSharedPreferences("gv_prefs", MODE_PRIVATE)
+        if (liveVoiceprintId.isNotBlank() && VoiceprintStore.findName(this, liveVoiceprintId) == null) {
+            liveVoiceprintId = ""
+        }
+        val bVp = prefs.getString("bubble_vp_id", "") ?: ""
+        if (bVp.isNotBlank() && VoiceprintStore.findName(this, bVp) == null) {
+            prefs.edit().remove("bubble_vp_id").apply()
+        }
+        liveVpBtn?.text = vpBtnLabel("🔒 قفل صدا", liveVoiceprintId)
+        liveMaxBtn?.text = "👥 سقف: $liveMaxSpeakers نفر"
+        fileMaxBtn?.text = "👥 حداکثر گویندگان فایل: $fileMaxSpeakers نفر (۲ مرحله‌ای)"
+        bubbleVpBtn?.text = vpBtnLabel("🔒 فیلتر صدای دکمه شناور", prefs.getString("bubble_vp_id", "") ?: "")
+    }
+
+    private fun renderLiveSpeakerChips(count: Int, lockedSpk: Int, lockedName: String) {
+        val row = liveLockChips ?: return
+        row.removeAllViews()
+        liveLockTitleTv?.text = if (lockedName.isNotBlank()) {
+            "🔒 قفل فعال روی: $lockedName"
+        } else {
+            "🔓 همه گویندگان — برای قفل روی یک نفر لمس کنید:"
+        }
+
+        val allActive = lockedName.isBlank()
+        row.addView(makeNeoButton(
+            "🔓 همه",
+            if (allActive) tokens.primary else tokens.inputBg,
+            if (allActive) tokens.primaryInk else tokens.text,
+            compact = true
+        ) {
+            Thread { NativeEngine.nativeLiveLockSpeaker(0) }.start()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            }
+        })
+
+        for (i in 1..count) {
+            val isLocked = lockedSpk == i
+            row.addView(makeNeoButton(
+                if (isLocked) "🔒 گوینده $i" else "👤 گوینده $i",
+                if (isLocked) Color.parseColor("#EF4444") else tokens.inputBg,
+                if (isLocked) Color.WHITE else tokens.text,
+                compact = true
+            ) {
+                val target = if (isLocked) 0 else i
+                Thread { NativeEngine.nativeLiveLockSpeaker(target) }.start()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(6)
+                }
+            })
+        }
+    }
+
     private fun refreshFolderTargetButtons() {
         val folders = LibraryStore.listFolders(this)
         if (liveTargetFolderId.isNotBlank() && folders.none { it.id == liveTargetFolderId }) liveTargetFolderId = ""
@@ -574,7 +651,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         }
         titleCol.addView(headerTitleTv)
         titleCol.addView(TextView(this).apply {
-            text = "v4.4 · آفلاین صدا به متن و کتابخانه"
+            text = "v4.5 · آفلاین صدا به متن، کتابخانه و قفل گوینده"
             setTextColor(tokens.muted)
             textSize = 11f
             typeface = ThemeSystem.fontMedium(this@MainActivity)
@@ -759,9 +836,35 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         ctrlCard.addView(liveFolderBtn)
 
         ctrlCard.addView(NeoToggleCard(
-            this, "تشخیص گوینده (CAM++)", "تفکیک خودکار گوینده ۱ و ۲ در مکالمات",
+            this, "تشخیص گوینده (CAM++)", "تفکیک افراد + امکان قفل لحظه‌ای روی یک گوینده",
             liveDiarize, tokens
         ) { liveDiarize = it })
+
+        val spkOptsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        liveVpBtn = makeNeoButton(vpBtnLabel("🔒 قفل صدا", liveVoiceprintId), tokens.cardAlt, tokens.text, compact = true) {
+            SpeakerUi.showVoiceprintPicker(this, tokens, "🔒 قفل استودیو روی یک پروفایل صدا", liveVoiceprintId) { vpId ->
+                liveVoiceprintId = vpId
+                refreshSpeakerButtons()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply { marginEnd = dp(6) }
+        }
+        liveMaxBtn = makeNeoButton("👥 سقف: $liveMaxSpeakers نفر", tokens.inputBg, tokens.text, compact = true) {
+            SpeakerUi.showMaxSpeakersPicker(this, tokens, liveMaxSpeakers) { m ->
+                liveMaxSpeakers = m
+                refreshSpeakerButtons()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f)
+        }
+        spkOptsRow.addView(liveVpBtn)
+        spkOptsRow.addView(liveMaxBtn)
+        ctrlCard.addView(spkOptsRow)
         ctrlCard.addView(NeoToggleCard(
             this, "پاراگراف‌بندی خودکار", "مرتب‌سازی جملات و نقطه‌گذاری هوشمند",
             livePara, tokens
@@ -860,6 +963,39 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         })
         outCard.addView(actRow)
 
+        // Dynamic Live Speaker Lock Bar (visible during recording when diarization or voiceprint lock is active)
+        liveLockBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ThemeSystem.flatBox(this@MainActivity, tokens.cardAlt, tokens.border, 10, 2)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        val lockHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        liveLockTitleTv = TextView(this).apply {
+            text = "🔓 قفل لحظه‌ای گوینده"
+            setTextColor(tokens.text); textSize = 11.5f; typeface = ThemeSystem.fontBold(this@MainActivity)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        liveDroppedTv = makeBadge("۰ فیلتر", tokens.accent, tokens.accentInk)
+        lockHead.addView(liveLockTitleTv)
+        lockHead.addView(liveDroppedTv)
+        liveLockBar?.addView(lockHead)
+
+        liveLockChips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val lockScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(liveLockChips)
+        }
+        liveLockBar?.addView(lockScroll)
+        outCard.addView(liveLockBar)
+
         livePartialTv = TextView(this).apply {
             text = livePartialText
             setTextColor(tokens.muted)
@@ -905,6 +1041,10 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
             try {
                 val dir = ModelManager.ensureUnpacked(this)
                 NativeEngine.nativeInit(dir.absolutePath)
+                VoiceprintStore.ensureInit(this)
+                val vpThresh = prefs.getFloat("vp_threshold", 0.48f)
+                NativeEngine.nativeSetSpeakerOptions(liveMaxSpeakers, liveVoiceprintId, vpThresh)
+                lastLiveSpkCount = -1; lastLiveLockedSpk = -1; lastLiveLockedName = ""
                 val err = NativeEngine.nativeLiveStart(liveLang, beam, livePara, liveDiarize, thresh, hotwords)
                 if (err.isNotEmpty()) {
                     handler.post {
@@ -945,8 +1085,23 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
                         val commit = res.optString("commit", "")
                         val partial = res.optString("partial", "")
                         val replace = res.optString("replace", "")
+                        val spkCount = res.optInt("speakers_count", 0)
+                        val lockedSpk = res.optInt("locked_speaker", 0)
+                        val lockedName = res.optString("locked_name", "")
+                        val dropped = res.optInt("dropped_count", 0)
                         handler.post {
                             liveVuMeter?.updateLevel(lvl, true)
+                            val showBar = liveDiarize || liveVoiceprintId.isNotBlank() || lockedName.isNotBlank() || spkCount > 0
+                            liveLockBar?.visibility = if (showBar) View.VISIBLE else View.GONE
+                            if (showBar) {
+                                liveDroppedTv?.text = "$dropped فیلتر"
+                                if (spkCount != lastLiveSpkCount || lockedSpk != lastLiveLockedSpk || lockedName != lastLiveLockedName) {
+                                    lastLiveSpkCount = spkCount
+                                    lastLiveLockedSpk = lockedSpk
+                                    lastLiveLockedName = lockedName
+                                    renderLiveSpeakerChips(spkCount, lockedSpk, lockedName)
+                                }
+                            }
                             if (partial.isNotEmpty()) {
                                 livePartialText = partial
                                 livePartialTv?.text = partial
@@ -980,6 +1135,7 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
                         liveCountTv?.text = formatWordStats(liveTranscriptText)
                     }
                     liveVuMeter?.updateLevel(0, false)
+                    liveLockBar?.visibility = View.GONE
                     liveStatusTv?.text = "آماده شروع شنود"
                     liveRunning = false
                     setButtonActiveStyle(liveStartBtn, true, tokens.primary, tokens.primaryInk, "در حال شنود...", "شروع شنود زنده")
@@ -1051,9 +1207,21 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         ctrlCard.addView(fileFolderBtn)
 
         ctrlCard.addView(NeoToggleCard(
-            this, "تشخیص گوینده (CAM++)", "مناسب مصاحبه، پادکست و جلسات چندنفره",
+            this, "تشخیص گوینده ۲ مرحله‌ای (CAM++)", "خوشه‌بندی سراسری کل فایل برای تفکیک دقیق‌تر چند نفر",
             fileDiarize, tokens
         ) { fileDiarize = it })
+
+        fileMaxBtn = makeNeoButton("👥 حداکثر گویندگان فایل: $fileMaxSpeakers نفر (۲ مرحله‌ای)", tokens.inputBg, tokens.text, compact = true) {
+            SpeakerUi.showMaxSpeakersPicker(this, tokens, fileMaxSpeakers) { m ->
+                fileMaxSpeakers = m
+                refreshSpeakerButtons()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        ctrlCard.addView(fileMaxBtn)
         ctrlCard.addView(NeoToggleCard(
             this, "پاراگراف‌بندی خودکار", "افزودن خودکار پاراگراف و علائم نگارشی",
             filePara, tokens
@@ -1253,6 +1421,8 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
                     fileNeoBar?.setProgressState(0f, indeterminate = false, label = "0%")
                 }
 
+                val vpThresh = prefs.getFloat("vp_threshold", 0.48f)
+                NativeEngine.nativeSetSpeakerOptions(fileMaxSpeakers, "", vpThresh)
                 val err = NativeEngine.nativeStartFileJob(
                     file.absolutePath, isRaw, true, fileLang, beam, filePara, fileDiarize, thresh, hotwords
                 )
@@ -1316,12 +1486,19 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
             val rtf = st.optDouble("rtf", 0.0)
             val lang = st.optString("active_lang", "")
             val err = st.optString("error", "")
+            val reset = st.optBoolean("reset", false)
+            val fullText = st.optString("full_text", "")
             val delta = st.optString("delta", "")
             val totalLen = st.optInt("total_len", fileByteOffset)
             fileHasSrt = st.optBoolean("has_srt", false)
             if (durSec > 0.0) fileLastDurationSec = durSec
 
-            if (delta.isNotEmpty()) {
+            if (reset) {
+                fileTranscriptText = fullText
+                fileByteOffset = totalLen
+                fileOutEt?.setText(fullText)
+                fileCountTv?.text = formatWordStats(fileTranscriptText)
+            } else if (delta.isNotEmpty()) {
                 fileTranscriptText += delta
                 fileByteOffset = totalLen
                 fileOutEt?.append(delta)
@@ -1404,6 +1581,22 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
                 })
             }
         })
+
+        bubbleVpBtn = makeNeoButton(
+            vpBtnLabel("🔒 فیلتر صدای دکمه شناور", prefs.getString("bubble_vp_id", "") ?: ""),
+            tokens.cardAlt, tokens.text, compact = true
+        ) {
+            val curVp = prefs.getString("bubble_vp_id", "") ?: ""
+            SpeakerUi.showVoiceprintPicker(this, tokens, "🔒 فیلتر صدای دکمه شناور (فقط صدای من)", curVp) { vpId ->
+                prefs.edit().putString("bubble_vp_id", vpId).apply()
+                refreshSpeakerButtons()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        card.addView(bubbleVpBtn)
 
         card.addView(NeoToggleCard(
             this,
@@ -1590,6 +1783,8 @@ class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
         themeCard.addView(fontLbl)
         themeCard.addView(fontSeek)
         col.addView(themeCard)
+
+        col.addView(SpeakerUi.buildSettingsVoiceprintsCard(this, tokens) { refreshSpeakerButtons() })
 
         val asrCard = makeCard()
         asrCard.addView(makeTitle("تنظیمات موتور و کلیدواژه‌های عمومی"))

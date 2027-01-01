@@ -769,6 +769,10 @@ class FloatingBubbleService : Service() {
             try {
                 val dir = ModelManager.ensureUnpacked(this)
                 NativeEngine.nativeInit(dir.absolutePath)
+                VoiceprintStore.ensureInit(this)
+                val bubbleVp = prefs.getString("bubble_vp_id", "") ?: ""
+                val vpTh = prefs.getFloat("vp_threshold", 0.48f)
+                NativeEngine.nativeSetSpeakerOptions(10, bubbleVp, vpTh)
                 val err = NativeEngine.nativeLiveStart(lang, beam, false, false, 0.50f, hotwords)
                 if (err.isNotEmpty()) {
                     mainHandler.post {

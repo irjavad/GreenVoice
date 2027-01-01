@@ -128,12 +128,17 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Green Voice v__VERSION__ (All-in-One Offline)'
           releaseBody: |
-            **100% Offline & Ready Out-of-the-Box** — includes all 7 models (`fa`, `en-fa`, `en`, `Silero VAD`, `TinyPar`, `TinyLID`, `3D-Speaker CAM++`), built-in media decoders, 10 Neobrutalism themes, and the new **Built-in Course & Notes Library**.
+            **100% Offline & Ready Out-of-the-Box** — includes all 7 AI models (`fa`, `en-fa`, `en`, `Silero VAD`, `TinyPar`, `TinyLID`, `3D-Speaker CAM++`), built-in media decoders, 10 Neobrutalism themes, **Built-in Course Library**, and **Speaker Lock & Voiceprints**.
+
+            ### What's New in v__VERSION__
+            - **Built-in Course & Notes Library:** Organize transcripts in color-coded folders on disk, edit text & SRT in-app, rename speakers in one click, search offline, and merge sessions into `.md` / `.txt` booklets.
+            - **Speaker Lock & Voiceprints ("Only My Voice"):** Enroll a 5-second voiceprint, lock Live Studio / Dictation / Android Bubble onto a single speaker, separate up to **20 speakers** with **2-Pass Offline Agglomerative Clustering**, and extract a single speaker cleanly in the Library.
+            - **macOS Native Permissions Fix:** Bundled `Info.plist` usage descriptions for Microphone, System Audio (ScreenCaptureKit), and Accessibility.
 
             ### Downloads
-            - **Windows (`x64-setup.exe`)**: Full live studio, WASAPI system audio, system-wide dictation + Paste Mode, 60fps floating HUD, System Tray, Built-in Library.
-            - **macOS Apple Silicon M1–M4 (`aarch64.dmg`) / Intel (`x64.dmg`)**: Native mic/system-audio permissions (`Info.plist`), ScreenCaptureKit system audio (macOS 13+), floating HUD, global hotkey, Built-in Library.
-            - **Android (`GreenVoice-v__VERSION__-Android-arm64.apk`)**: Live studio, MediaCodec file & Telegram Share transcription, Floating Bubble v2, Built-in Library & Save Sheet.
+            - **Windows (`x64-setup.exe`)**: Full live studio, WASAPI system audio, system-wide dictation + Paste Mode + Voiceprint Lock, 60fps floating HUD, System Tray, Library.
+            - **macOS Apple Silicon M1–M4 (`aarch64.dmg`) / Intel (`x64.dmg`)**: Native mic/system-audio permissions, ScreenCaptureKit system audio (macOS 13+), floating HUD, global hotkey, Library & Speaker Lock.
+            - **Android (`GreenVoice-v__VERSION__-Android-arm64.apk`)**: Live studio + Live Speaker Lock, 2-Pass file & Telegram Share transcription, Floating Bubble v2 + Voiceprint Lock, Built-in Library & Save Sheet.
 
             ### macOS First-Run Note (نکته اجرای اول در مک‌بوک)
             After dragging **Green Voice** into **Applications**, run this one-time command in Terminal to clear macOS Gatekeeper quarantine:
