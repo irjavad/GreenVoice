@@ -1,9 +1,10 @@
 use gv_core::decode;
-use gv_core::diarize::Diarizer;
+use gv_core::diarize::{self, Diarizer, SpeakerLock};
 use gv_core::engine::{self, ModelPool};
 use gv_core::library::{self, SaveSessionInput, UpdateSessionInput};
 use gv_core::models;
 use gv_core::tinyasr;
+use gv_core::voiceprints;
 use jni::objects::{JClass, JFloatArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jstring};
 use jni::JNIEnv;
@@ -19,7 +20,25 @@ use std::time::Instant;
 
 enum LiveCmd {
     Push(Vec<f32>, SyncSender<String>),
+    LockSpeaker(usize, SyncSender<String>),
     Finish(SyncSender<String>),
+}
+
+#[derive(Clone)]
+struct SpeakerRunOptions {
+    max_speakers: usize,
+    voiceprint_id: String,
+    lock_threshold: f32,
+}
+
+impl Default for SpeakerRunOptions {
+    fn default() -> Self {
+        Self {
+            max_speakers: 10,
+            voiceprint_id: String::new(),
+            lock_threshold: 0.48,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -27,6 +46,7 @@ struct FileJobState {
     running: bool,
     done: bool,
     cancelled: bool,
+    reset_pending: bool,
     phase: String,
     active_lang: String,
     progress: f64,
@@ -41,6 +61,8 @@ struct FileJobState {
 struct AndroidRuntime {
     models_dir: Mutex<PathBuf>,
     library_dir: Mutex<PathBuf>,
+    voiceprints_path: Mutex<PathBuf>,
+    speaker_opts: Mutex<SpeakerRunOptions>,
     pool: Arc<ModelPool>,
     live_tx: Mutex<Option<Sender<LiveCmd>>>,
     file_state: Arc<Mutex<FileJobState>>,
@@ -53,6 +75,8 @@ fn rt() -> &'static AndroidRuntime {
     RUNTIME.get_or_init(|| AndroidRuntime {
         models_dir: Mutex::new(PathBuf::new()),
         library_dir: Mutex::new(PathBuf::new()),
+        voiceprints_path: Mutex::new(PathBuf::new()),
+        speaker_opts: Mutex::new(SpeakerRunOptions::default()),
         pool: Arc::new(ModelPool::default()),
         live_tx: Mutex::new(None),
         file_state: Arc::new(Mutex::new(FileJobState::default())),
@@ -70,6 +94,14 @@ fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
     env.new_string(s)
         .map(|js| js.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+fn ok_json<T: serde::Serialize>(val: &T) -> String {
+    serde_json::json!({ "ok": true, "data": val }).to_string()
+}
+
+fn err_json(msg: &str) -> String {
+    serde_json::json!({ "ok": false, "error": msg }).to_string()
 }
 
 fn parse_hotwords(csv: &str) -> Vec<String> {
@@ -92,8 +124,8 @@ fn slice_ring(ring: &VecDeque<f32>, ring_start: u64, start_s: f32, end_s: f32) -
     ring.range(i0..i1).copied().collect()
 }
 
-fn build_diarizer(models_dir: &Path, threshold: f32) -> Diarizer {
-    rt().pool.build_diarizer(models_dir, None, threshold)
+fn build_diarizer(models_dir: &Path, threshold: f32, max_speakers: usize) -> Diarizer {
+    rt().pool.build_diarizer_with_max(models_dir, None, threshold, max_speakers)
 }
 
 #[unsafe(no_mangle)]
@@ -122,6 +154,40 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeListModels
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeSetSpeakerOptions<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    max_speakers: jint,
+    voiceprint_id: JString<'local>,
+    lock_threshold: jfloat,
+) {
+    let vp_id = jstr_to_string(&mut env, &voiceprint_id);
+    let mut opts = rt().speaker_opts.lock().unwrap();
+    opts.max_speakers = (max_speakers.max(2) as usize).min(20);
+    opts.voiceprint_id = vp_id;
+    opts.lock_threshold = lock_threshold.clamp(0.30, 0.75);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveLockSpeaker<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    speaker_num: jint,
+) -> jstring {
+    let spk = speaker_num.max(0) as usize;
+    let tx_opt = rt().live_tx.lock().unwrap().clone();
+    if let Some(tx) = tx_opt {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        if tx.send(LiveCmd::LockSpeaker(spk, reply_tx)).is_ok() {
+            if let Ok(json) = reply_rx.recv() {
+                return to_jstring(&env, &json);
+            }
+        }
+    }
+    to_jstring(&env, &err_json("جلسه زنده فعالی وجود ندارد"))
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<'local>(
     mut env: JNIEnv<'local>,
     _cls: JClass<'local>,
@@ -146,13 +212,23 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
     }
 
     let models_dir = rt().models_dir.lock().unwrap().clone();
+    let vp_path = rt().voiceprints_path.lock().unwrap().clone();
+    let spk_opts = rt().speaker_opts.lock().unwrap().clone();
     let pool = Arc::clone(&rt().pool);
     let (cmd_tx, cmd_rx) = mpsc::channel::<LiveCmd>();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
     thread::spawn(move || {
         let (model_file, lang_code) = ModelPool::resolve_model_file(&lang_str, None);
-        let effective_para = want_para && !want_diarize;
+        let initial_vp = if !spk_opts.voiceprint_id.is_empty() && !vp_path.as_os_str().is_empty() {
+            voiceprints::get_voiceprint(&vp_path, &spk_opts.voiceprint_id)
+        } else {
+            None
+        };
+        let has_vp_lock = initial_vp.is_some();
+        let need_audio_ring = want_diarize || has_vp_lock;
+        let effective_para = want_para && !want_diarize && !has_vp_lock;
+
         let models = match pool.load(&models_dir, model_file, effective_para) {
             Ok(m) => m,
             Err(e) => {
@@ -176,12 +252,18 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
             session.set_context_phrases(&refs, tinyasr::DEFAULT_CONTEXT_SCORE);
         }
 
-        let mut diarizer = if want_diarize {
-            Some(build_diarizer(&models_dir, thresh))
+        let mut diarizer = if need_audio_ring {
+            Some(build_diarizer(&models_dir, thresh, spk_opts.max_speakers))
         } else {
             None
         };
-        let has_diarizer = diarizer.is_some();
+
+        let mut active_lock: Option<SpeakerLock> = initial_vp
+            .as_ref()
+            .map(|vp| SpeakerLock::new(vp.embedding.clone(), spk_opts.lock_threshold));
+        let mut locked_speaker_num: usize = 0;
+        let mut locked_name: String = initial_vp.map(|v| v.name).unwrap_or_default();
+        let mut dropped_count: usize = 0;
 
         let _ = ready_tx.send(Ok(()));
 
@@ -189,63 +271,35 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
         let mut ring_start: u64 = 0;
         let mut last_spk: usize = 0;
 
-        let mut process_events = |events: Vec<tinyasr::Event>, ring: &VecDeque<f32>, ring_start: u64| -> String {
-            let mut commit = String::new();
-            let mut partial = String::new();
-            let mut replace = String::new();
-
-            for ev in events {
-                match ev {
-                    tinyasr::Event::Commit(words) => {
-                        let mut piece = String::new();
-                        engine::append_words(&mut piece, &words);
-                        if piece.trim().is_empty() {
-                            continue;
-                        }
-                        if let Some(ref mut d) = diarizer {
-                            let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
-                            let s1 = words.last().map(|w| w.end).unwrap_or(s0);
-                            let seg = slice_ring(ring, ring_start, s0, s1);
-                            let spk = d.identify(&seg);
-                            if spk != last_spk {
-                                last_spk = spk;
-                                if !commit.is_empty() {
-                                    commit.push('\n');
-                                }
-                                commit.push_str(&format!("[گوینده {spk}]: "));
-                            } else if !commit.is_empty() && !commit.ends_with('\n') {
-                                commit.push(' ');
-                            }
-                        } else if !commit.is_empty() && !piece.starts_with('\n') && !commit.ends_with('\n') {
-                            commit.push(' ');
-                        }
-                        commit.push_str(&piece);
-                    }
-                    tinyasr::Event::Partial { open, tail } => {
-                        partial.clear();
-                        engine::append_words(&mut partial, &open);
-                        engine::append_words(&mut partial, &tail);
-                    }
-                    tinyasr::Event::Replace(words) if !has_diarizer => {
-                        replace.clear();
-                        engine::append_words(&mut replace, &words);
-                    }
-                    _ => {}
-                }
-            }
-
-            serde_json::json!({
-                "commit": commit,
-                "partial": partial,
-                "replace": replace
-            })
-            .to_string()
-        };
-
         while let Ok(cmd) = cmd_rx.recv() {
             match cmd {
+                LiveCmd::LockSpeaker(spk_num, reply) => {
+                    if spk_num == 0 {
+                        active_lock = None;
+                        locked_speaker_num = 0;
+                        locked_name.clear();
+                        let _ = reply.send(ok_json(&serde_json::json!({
+                            "locked_speaker": 0,
+                            "locked_name": ""
+                        })));
+                    } else if let Some(ref d) = diarizer {
+                        if let Some(cent) = d.centroid(spk_num) {
+                            active_lock = Some(SpeakerLock::new(cent, spk_opts.lock_threshold));
+                            locked_speaker_num = spk_num;
+                            locked_name = format!("گوینده {spk_num}");
+                            let _ = reply.send(ok_json(&serde_json::json!({
+                                "locked_speaker": spk_num,
+                                "locked_name": locked_name
+                            })));
+                        } else {
+                            let _ = reply.send(err_json("این گوینده هنوز در جلسه شناسایی نشده است"));
+                        }
+                    } else {
+                        let _ = reply.send(err_json("تشخیص گوینده در این جلسه فعال نیست"));
+                    }
+                }
                 LiveCmd::Push(chunk, reply) => {
-                    if has_diarizer {
+                    if need_audio_ring {
                         ring.extend(chunk.iter().copied());
                         if ring.len() > 400_000 {
                             let drop_n = ring.len() - 400_000;
@@ -254,12 +308,129 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLiveStart<
                         }
                     }
                     let evs = session.push(&chunk);
-                    let out = process_events(evs, &ring, ring_start);
+                    let mut commit = String::new();
+                    let mut partial = String::new();
+                    let mut replace = String::new();
+
+                    for ev in evs {
+                        match ev {
+                            tinyasr::Event::Commit(words) => {
+                                let mut piece = String::new();
+                                engine::append_words(&mut piece, &words);
+                                if piece.trim().is_empty() {
+                                    continue;
+                                }
+                                let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
+                                let s1 = words.last().map(|w| w.end).unwrap_or(s0);
+
+                                // 1. If Speaker Lock is active, verify utterance belongs to target speaker
+                                if let Some(ref mut lock) = active_lock {
+                                    let seg = slice_ring(&ring, ring_start, s0, s1);
+                                    let emb = diarizer
+                                        .as_mut()
+                                        .map(|d| d.extract_embedding(&seg))
+                                        .unwrap_or_default();
+                                    let (matched, _sim) = lock.check(&emb, s0, s1, seg.len());
+                                    if !matched {
+                                        dropped_count += 1;
+                                        continue;
+                                    }
+                                    if want_diarize && !locked_name.is_empty() {
+                                        if last_spk != 999 {
+                                            last_spk = 999;
+                                            if !commit.is_empty() {
+                                                commit.push('\n');
+                                            }
+                                            commit.push_str(&format!("[{locked_name}]: "));
+                                        } else if !commit.is_empty() && !commit.ends_with('\n') {
+                                            commit.push(' ');
+                                        }
+                                    } else if !commit.is_empty() && !piece.starts_with('\n') && !commit.ends_with('\n') {
+                                        commit.push(' ');
+                                    }
+                                    commit.push_str(&piece);
+                                } else if want_diarize {
+                                    if let Some(ref mut d) = diarizer {
+                                        let seg = slice_ring(&ring, ring_start, s0, s1);
+                                        let spk = d.identify(&seg);
+                                        if spk != last_spk {
+                                            last_spk = spk;
+                                            if !commit.is_empty() {
+                                                commit.push('\n');
+                                            }
+                                            commit.push_str(&format!("[گوینده {spk}]: "));
+                                        } else if !commit.is_empty() && !commit.ends_with('\n') {
+                                            commit.push(' ');
+                                        }
+                                    }
+                                    commit.push_str(&piece);
+                                } else {
+                                    if !commit.is_empty() && !piece.starts_with('\n') && !commit.ends_with('\n') {
+                                        commit.push(' ');
+                                    }
+                                    commit.push_str(&piece);
+                                }
+                            }
+                            tinyasr::Event::Partial { open, tail } => {
+                                partial.clear();
+                                engine::append_words(&mut partial, &open);
+                                engine::append_words(&mut partial, &tail);
+                            }
+                            tinyasr::Event::Replace(words) if !need_audio_ring => {
+                                replace.clear();
+                                engine::append_words(&mut replace, &words);
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    let spk_count = diarizer.as_ref().map(|d| d.speaker_count()).unwrap_or(0);
+                    let out = serde_json::json!({
+                        "commit": commit,
+                        "partial": partial,
+                        "replace": replace,
+                        "speakers_count": spk_count,
+                        "locked_speaker": locked_speaker_num,
+                        "locked_name": locked_name,
+                        "dropped_count": dropped_count
+                    })
+                    .to_string();
                     let _ = reply.send(out);
                 }
                 LiveCmd::Finish(reply) => {
                     let evs = session.finish();
-                    let out = process_events(evs, &ring, ring_start);
+                    let mut commit = String::new();
+                    for ev in evs {
+                        if let tinyasr::Event::Commit(words) = ev {
+                            let mut piece = String::new();
+                            engine::append_words(&mut piece, &words);
+                            if piece.trim().is_empty() {
+                                continue;
+                            }
+                            if let Some(ref mut lock) = active_lock {
+                                let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
+                                let s1 = words.last().map(|w| w.end).unwrap_or(s0);
+                                let seg = slice_ring(&ring, ring_start, s0, s1);
+                                let emb = diarizer
+                                    .as_mut()
+                                    .map(|d| d.extract_embedding(&seg))
+                                    .unwrap_or_default();
+                                if !lock.check(&emb, s0, s1, seg.len()).0 {
+                                    continue;
+                                }
+                            }
+                            if !commit.is_empty() && !commit.ends_with('\n') {
+                                commit.push(' ');
+                            }
+                            commit.push_str(&piece);
+                        }
+                    }
+                    let out = serde_json::json!({
+                        "commit": commit,
+                        "partial": "",
+                        "replace": ""
+                    })
+                    .to_string();
                     let _ = reply.send(out);
                     break;
                 }
@@ -362,6 +533,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
     let want_diarize = diarize != 0;
     let thresh = threshold.clamp(0.30, 0.80);
     let hotwords = parse_hotwords(&jstr_to_string(&mut env, &hotwords_csv));
+    let max_spk = rt().speaker_opts.lock().unwrap().max_speakers;
 
     let state = Arc::clone(&rt().file_state);
     {
@@ -428,7 +600,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
 
             let mut diarizer = if want_diarize {
                 state.lock().unwrap().phase = "آماده‌سازی مدل تشخیص گوینده...".to_string();
-                Some(build_diarizer(&models_dir, thresh))
+                Some(build_diarizer(&models_dir, thresh, max_spk))
             } else {
                 None
             };
@@ -437,9 +609,9 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
             {
                 let mut st = state.lock().unwrap();
                 let tag = match &diarizer {
-                    Some(d) if d.is_neural() => " + CAM++",
-                    Some(_) => " + پایه",
-                    None => "",
+                    Some(d) if d.is_neural() => format!(" + CAM++ (سقف {max_spk})"),
+                    Some(_) => " + پایه".to_string(),
+                    None => String::new(),
                 };
                 st.active_lang = format!("{lang_code} ({model_file}){tag}");
                 st.phase = "در حال تبدیل گفتار به متن...".to_string();
@@ -456,6 +628,8 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
             let mut ring_start: u64 = 0;
             let mut last_spk: usize = 0;
             let mut all_words: Vec<(Option<usize>, tinyasr::Word)> = Vec::new();
+            // Store utterance segments for 2-Pass Global Agglomerative Clustering
+            let mut seg_pieces: Vec<(String, Vec<tinyasr::Word>, Option<Vec<f32>>)> = Vec::new();
             let started = Instant::now();
             let mut samples_fed: u64 = 0;
 
@@ -471,18 +645,19 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                     let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
                     let s1 = words.last().map(|w| w.end).unwrap_or(s0);
                     let seg = slice_ring(ring, ring_start, s0, s1);
-                    let spk = d.identify(&seg);
+                    let (spk, emb_opt) = d.identify_with_emb(&seg);
                     spk_opt = Some(spk);
                     if spk != last_spk {
                         last_spk = spk;
                         prefix = format!("\n[گوینده {spk}]: ");
                     }
+                    seg_pieces.push((piece.clone(), words.clone(), emb_opt));
                 }
                 for w in words {
                     all_words.push((spk_opt, w));
                 }
                 let elapsed = started.elapsed().as_secs_f64().max(0.05);
-                let pct = if dur > 0.0 { (pos / dur * 100.0).min(99.5) } else { 0.0 };
+                let pct = if dur > 0.0 { (pos / dur * 100.0).min(98.5) } else { 0.0 };
 
                 let mut st = state.lock().unwrap();
                 if !prefix.is_empty() {
@@ -548,13 +723,12 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                             let pos = tx.position() as f64;
                             emit_piece(words, &ring, ring_start, pos);
                         }
-                        // Keep progress bar moving smoothly even during silence/music segments
                         if !emitted && dur > 0.0 {
                             let pos = (samples_fed as f64 / 16000.0).min(dur);
                             let elapsed = started.elapsed().as_secs_f64().max(0.05);
                             let mut st = state.lock().unwrap();
                             st.pos_sec = pos;
-                            st.progress = (pos / dur * 100.0).min(99.0);
+                            st.progress = (pos / dur * 100.0).min(98.5);
                             st.rtf = pos / elapsed;
                         }
                     }
@@ -582,7 +756,7 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                         let elapsed = started.elapsed().as_secs_f64().max(0.05);
                         let mut st = state.lock().unwrap();
                         st.pos_sec = pos;
-                        st.progress = (pos / dur * 100.0).min(99.0);
+                        st.progress = (pos / dur * 100.0).min(98.5);
                         st.rtf = pos / elapsed;
                     }
                 })?;
@@ -596,7 +770,28 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
                 }
             }
 
-            let srt = engine::words_to_srt(&all_words);
+            // Pass 2: Global Agglomerative Clustering refinement when diarization is enabled
+            let srt = if has_diarizer && !seg_pieces.is_empty() && !cancel.load(Ordering::Relaxed) {
+                state.lock().unwrap().phase = "بهینه‌سازی سراسری گویندگان (مرحله دوم)...".to_string();
+                let embs: Vec<Option<Vec<f32>>> = seg_pieces.iter().map(|(_, _, e)| e.clone()).collect();
+                let labels = diarize::cluster_embeddings_offline(&embs, thresh, max_spk);
+                let mut relabeled_segs: Vec<(usize, String)> = Vec::with_capacity(seg_pieces.len());
+                let mut relabeled_words: Vec<(Option<usize>, tinyasr::Word)> = Vec::new();
+                for ((piece, words, _), spk) in seg_pieces.into_iter().zip(labels.into_iter()) {
+                    relabeled_segs.push((spk, piece));
+                    for w in words {
+                        relabeled_words.push((Some(spk), w));
+                    }
+                }
+                let final_txt = engine::rebuild_diarized_transcript(&relabeled_segs);
+                let mut st = state.lock().unwrap();
+                st.transcript = final_txt;
+                st.reset_pending = true;
+                engine::words_to_srt(&relabeled_words)
+            } else {
+                engine::words_to_srt(&all_words)
+            };
+
             let elapsed = started.elapsed().as_secs_f64().max(0.05);
             let mut st = state.lock().unwrap();
             st.pos_sec = dur.max(tx.position() as f64);
@@ -608,7 +803,6 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeStartFileJ
             Ok(())
         })();
 
-        // Always remove temporary decoded cache file to keep phone storage clean
         if should_cleanup {
             let _ = fs::remove_file(&path);
         }
@@ -643,18 +837,24 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeGetFileSta
     _cls: JClass<'local>,
     since_bytes: jint,
 ) -> jstring {
-    let st = rt().file_state.lock().unwrap();
+    let mut st = rt().file_state.lock().unwrap();
     let total_len = st.transcript.len();
+    let reset = st.reset_pending || (since_bytes.max(0) as usize) > total_len;
+    st.reset_pending = false;
     let idx = (since_bytes.max(0) as usize).min(total_len);
-    let delta = if st.transcript.is_char_boundary(idx) {
-        &st.transcript[idx..]
+    let (delta, full_text) = if reset {
+        ("", st.transcript.as_str())
+    } else if st.transcript.is_char_boundary(idx) {
+        (&st.transcript[idx..], "")
     } else {
-        ""
+        ("", "")
     };
     let json = serde_json::json!({
         "running": st.running,
         "done": st.done,
         "cancelled": st.cancelled,
+        "reset": reset,
+        "full_text": full_text,
         "phase": st.phase,
         "active_lang": st.active_lang,
         "progress": st.progress,
@@ -678,15 +878,88 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeGetFileSrt
     let st = rt().file_state.lock().unwrap();
     to_jstring(&env, &st.srt)
 }
+
+// ================= Voiceprints JNI Bridge =================
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeVpInit<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    vp_path: JString<'local>,
+) -> jstring {
+    let p = PathBuf::from(jstr_to_string(&mut env, &vp_path));
+    *rt().voiceprints_path.lock().unwrap() = p.clone();
+    let list = voiceprints::list_voiceprints(&p);
+    to_jstring(&env, &ok_json(&list))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeVpList<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let p = rt().voiceprints_path.lock().unwrap().clone();
+    let list = voiceprints::list_voiceprints(&p);
+    to_jstring(&env, &ok_json(&list))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeVpEnroll<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    name: JString<'local>,
+    pcm: JFloatArray<'local>,
+) -> jstring {
+    let n_str = jstr_to_string(&mut env, &name);
+    let len = env.get_array_length(&pcm).unwrap_or(0).max(0) as usize;
+    let mut buf = vec![0.0f32; len];
+    if len == 0 || env.get_float_array_region(&pcm, 0, &mut buf).is_err() {
+        return to_jstring(&env, &err_json("صدا به درستی ضبط نشد"));
+    }
+    let models_dir = rt().models_dir.lock().unwrap().clone();
+    let vp_path = rt().voiceprints_path.lock().unwrap().clone();
+    let res = match rt().pool.load_diarizer_embedder(&models_dir, None) {
+        Some(mut emb) => match voiceprints::enroll_voiceprint(&vp_path, &n_str, &buf, emb.as_mut()) {
+            Ok(s) => ok_json(&s),
+            Err(e) => err_json(&e),
+        },
+        None => err_json("مدل عصبی CAM++ آماده نیست"),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeVpRename<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+    new_name: JString<'local>,
+) -> jstring {
+    let vid = jstr_to_string(&mut env, &id);
+    let nm = jstr_to_string(&mut env, &new_name);
+    let vp_path = rt().voiceprints_path.lock().unwrap().clone();
+    let res = match voiceprints::rename_voiceprint(&vp_path, &vid, &nm) {
+        Ok(s) => ok_json(&s),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeVpDelete<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+) -> jstring {
+    let vid = jstr_to_string(&mut env, &id);
+    let vp_path = rt().voiceprints_path.lock().unwrap().clone();
+    let res = match voiceprints::delete_voiceprint(&vp_path, &vid) {
+        Ok(()) => ok_json(&true),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
 // ================= Library & Folders JNI Bridge =================
-fn ok_json<T: serde::Serialize>(val: &T) -> String {
-    serde_json::json!({ "ok": true, "data": val }).to_string()
-}
-
-fn err_json(msg: &str) -> String {
-    serde_json::json!({ "ok": false, "error": msg }).to_string()
-}
-
 fn lib_root() -> PathBuf {
     rt().library_dir.lock().unwrap().clone()
 }
@@ -906,6 +1179,24 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibRenameS
     let raw_map = jstr_to_string(&mut env, &mapping_json);
     let pairs: Vec<(String, String)> = serde_json::from_str(&raw_map).unwrap_or_default();
     let res = match library::rename_speakers(&lib_root(), &sid, &pairs) {
+        Ok(d) => ok_json(&d),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibExtractSpeaker<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+    speaker: JString<'local>,
+    new_title: JString<'local>,
+) -> jstring {
+    let sid = jstr_to_string(&mut env, &id);
+    let spk = jstr_to_string(&mut env, &speaker);
+    let ttl = jstr_to_string(&mut env, &new_title);
+    let res = match library::extract_speaker_as_new_session(&lib_root(), &sid, &spk, &ttl) {
         Ok(d) => ok_json(&d),
         Err(e) => err_json(&e),
     };

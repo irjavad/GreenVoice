@@ -1060,6 +1060,101 @@ pub fn merge_sessions(root: &Path, session_ids: &[String], format: &str) -> Resu
     Ok(out)
 }
 
+
+/// Extract only lines & SRT cues spoken by `speaker` (strips `[speaker]:` prefix for clean notes)
+pub fn filter_by_speaker(transcript: &str, srt: &str, speaker: &str) -> (String, String) {
+    let target = speaker.trim();
+    if target.is_empty() {
+        return (String::new(), String::new());
+    }
+    let needle_colon = format!("[{target}]:");
+    let needle_bracket = format!("[{target}]");
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut active = false;
+    for raw in transcript.lines() {
+        let t = raw.trim().trim_start_matches('\u{200F}').trim_start();
+        if t.starts_with('[') && t.contains("]:") {
+            if let Some(rest) = t.strip_prefix(&needle_colon) {
+                active = true;
+                let cleaned = rest.trim();
+                if !cleaned.is_empty() {
+                    out_lines.push(cleaned.to_string());
+                }
+            } else {
+                active = false;
+            }
+        } else if active {
+            if !t.is_empty() {
+                out_lines.push(t.to_string());
+            }
+        }
+    }
+
+    let mut out_srt = String::new();
+    if !srt.trim().is_empty() {
+        let mut idx = 1usize;
+        for block in srt.split("\n\n") {
+            let lines: Vec<&str> = block.lines().collect();
+            if lines.len() < 3 {
+                continue;
+            }
+            let body_joined = lines[2..].join("\n");
+            let first_body = lines[2].trim().trim_start_matches('\u{200F}').trim_start();
+            if first_body.starts_with(&needle_bracket) {
+                let clean_body = body_joined
+                    .replacen(&needle_colon, "", 1)
+                    .replacen(&needle_bracket, "", 1);
+                let clean_body = clean_body.trim();
+                if !clean_body.is_empty() {
+                    out_srt.push_str(&format!("{idx}\n{}\n{clean_body}\n\n", lines[1]));
+                    idx += 1;
+                }
+            }
+        }
+    }
+
+    (out_lines.join("\n\n"), out_srt)
+}
+
+/// Create a new clean session in the same folder containing ONLY the chosen speaker's lines
+pub fn extract_speaker_as_new_session(
+    root: &Path,
+    source_session_id: &str,
+    speaker: &str,
+    new_title: &str,
+) -> Result<LibrarySessionDetail, String> {
+    let src = get_session(root, source_session_id)?;
+    let (filtered_txt, filtered_srt) = filter_by_speaker(&src.transcript, &src.srt, speaker);
+    if filtered_txt.trim().is_empty() {
+        return Err(format!("متنی برای «{speaker}» در این جلسه پیدا نشد"));
+    }
+    let title = if new_title.trim().is_empty() {
+        format!("{} — فقط {}", src.view.meta.title, speaker.trim())
+    } else {
+        new_title.trim().to_string()
+    };
+    let mut tags = src.view.meta.tags.clone();
+    let spk_tag = speaker.trim().to_string();
+    if !tags.iter().any(|t| t == &spk_tag) {
+        tags.push(spk_tag);
+    }
+    save_session(
+        root,
+        SaveSessionInput {
+            folder_id: src.view.meta.folder_id,
+            title,
+            transcript: filtered_txt,
+            srt: filtered_srt,
+            source: src.view.meta.source,
+            lang: src.view.meta.lang,
+            duration_sec: src.view.meta.duration_sec,
+            tags,
+            notes: format!("استخراج‌شده فقط از صحبت‌های {}", speaker.trim()),
+        },
+    )
+}
+
 #[cfg(test)]
 mod lib_tests {
     use super::*;

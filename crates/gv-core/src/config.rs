@@ -29,6 +29,9 @@ pub struct AppConfig {
     pub output_dir: String,
     pub file_save_mode: String,
     pub diarize_threshold: f32,
+    pub max_speakers: usize,
+    pub dictation_voiceprint_id: String,
+    pub voiceprint_threshold: f32,
     pub hotword_profiles: Vec<HotwordProfile>,
 }
 
@@ -52,6 +55,9 @@ impl Default for AppConfig {
             output_dir: String::new(),
             file_save_mode: "next_to_file".to_string(),
             diarize_threshold: 0.50,
+            max_speakers: 10,
+            dictation_voiceprint_id: String::new(),
+            voiceprint_threshold: 0.48,
             hotword_profiles: vec![
                 HotwordProfile {
                     name: "عمومی".to_string(),
@@ -76,6 +82,8 @@ impl AppConfig {
         self.color_scheme = themes::find_palette(&self.color_scheme).id.to_string();
         self.font_size = self.font_size.clamp(12, 22);
         self.diarize_threshold = self.diarize_threshold.clamp(0.30, 0.80);
+        self.max_speakers = self.max_speakers.clamp(2, 20);
+        self.voiceprint_threshold = self.voiceprint_threshold.clamp(0.30, 0.75);
     }
 
     pub fn load(path: &Path, default_output: &Path) -> Self {

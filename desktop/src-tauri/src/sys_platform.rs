@@ -52,6 +52,7 @@ pub fn get_hud_live() -> HudLiveState {
 }
 
 pub fn silent_cmd(prog: &str) -> Command {
+    #[allow(unused_mut)]
     let mut c = Command::new(prog);
     #[cfg(windows)]
     c.creation_flags(CREATE_NO_WINDOW);

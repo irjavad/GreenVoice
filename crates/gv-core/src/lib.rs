@@ -5,6 +5,7 @@ pub mod engine;
 pub mod library;
 pub mod models;
 pub mod themes;
+pub mod voiceprints;
 
 pub use tinyasr;
 

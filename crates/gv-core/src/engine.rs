@@ -107,8 +107,18 @@ impl ModelPool {
         bundled_dir: Option<&Path>,
         threshold: f32,
     ) -> Diarizer {
+        self.build_diarizer_with_max(user_dir, bundled_dir, threshold, 10)
+    }
+
+    pub fn build_diarizer_with_max(
+        &self,
+        user_dir: &Path,
+        bundled_dir: Option<&Path>,
+        threshold: f32,
+        max_speakers: usize,
+    ) -> Diarizer {
         let embedder = self.load_diarizer_embedder(user_dir, bundled_dir);
-        Diarizer::new(embedder, threshold)
+        Diarizer::with_max_speakers(embedder, threshold, max_speakers)
     }
 
     pub fn clear_cache(&self) {
@@ -282,4 +292,26 @@ pub fn words_to_srt_with_options(items: &[(Option<usize>, tinyasr::Word)], opts:
         flush(&mut srt, &mut idx, &mut cue_text, cue_spk, cue_start, cue_end);
     }
     srt
+}
+/// Rebuild clean speaker-labeled transcript after 2-pass offline clustering
+pub fn rebuild_diarized_transcript(segments: &[(usize, String)]) -> String {
+    let mut out = String::new();
+    let mut last_spk: usize = 0;
+    for (spk, piece) in segments {
+        let clean = piece.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if *spk != last_spk {
+            last_spk = *spk;
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!("[گوینده {spk}]: "));
+        } else if !out.is_empty() && !out.ends_with('\n') {
+            out.push(' ');
+        }
+        out.push_str(clean);
+    }
+    out
 }

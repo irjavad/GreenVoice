@@ -1101,17 +1101,18 @@ pub struct FolderUpsertDto {
     pub hotwords_extra: String,
 }
 
+fn push_csv_words(words: &mut Vec<String>, csv: &str) {
+    for w in csv.split([',', '،', '\n']) {
+        let t = w.trim();
+        if !t.is_empty() && !words.iter().any(|x| x == t) {
+            words.push(t.to_string());
+        }
+    }
+}
+
 fn merge_hotwords(cfg: &AppConfig, shared: &AppShared, profile: &str, extra: &str, folder_id: &str) -> Vec<String> {
     let mut words = cfg.words_for_profile(profile);
-    let mut push_csv = |csv: &str| {
-        for w in csv.split([',', '،', '\n']) {
-            let t = w.trim();
-            if !t.is_empty() && !words.iter().any(|x| x == t) {
-                words.push(t.to_string());
-            }
-        }
-    };
-    push_csv(extra);
+    push_csv_words(&mut words, extra);
 
     // Automatically apply course folder's linked hotword profile + extra terms
     if !folder_id.trim().is_empty() {
@@ -1126,7 +1127,7 @@ fn merge_hotwords(cfg: &AppConfig, shared: &AppShared, profile: &str, extra: &st
                     }
                 }
             }
-            push_csv(&f.folder.hotwords_extra);
+            push_csv_words(&mut words, &f.folder.hotwords_extra);
         }
     }
     words

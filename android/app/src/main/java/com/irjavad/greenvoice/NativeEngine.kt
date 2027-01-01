@@ -7,6 +7,9 @@ object NativeEngine {
 
     external fun nativeInit(modelsDir: String): String
     external fun nativeListModels(): String
+    external fun nativeSetSpeakerOptions(maxSpeakers: Int, voiceprintId: String, lockThreshold: Float)
+    external fun nativeLiveLockSpeaker(speakerNum: Int): String
+
     external fun nativeLiveStart(
         langMode: String,
         beam: Int,
@@ -35,7 +38,14 @@ object NativeEngine {
     external fun nativeGetFileStateDelta(sinceBytes: Int): String
     external fun nativeGetFileSrt(): String
 
-    // Built-in Offline Library & Folders (v4.4)
+    // Voiceprints (v4.5)
+    external fun nativeVpInit(vpPath: String): String
+    external fun nativeVpList(): String
+    external fun nativeVpEnroll(name: String, pcm: FloatArray): String
+    external fun nativeVpRename(id: String, newName: String): String
+    external fun nativeVpDelete(id: String): String
+
+    // Built-in Offline Library & Folders
     external fun nativeLibInit(libraryDir: String): String
     external fun nativeLibListFolders(): String
     external fun nativeLibCreateFolder(name: String, icon: String, color: String, hotwordsExtra: String): String
@@ -67,6 +77,7 @@ object NativeEngine {
     external fun nativeLibMoveSession(id: String, targetFolderId: String): String
     external fun nativeLibDeleteSession(id: String): String
     external fun nativeLibRenameSpeakers(id: String, mappingJson: String): String
+    external fun nativeLibExtractSpeaker(id: String, speaker: String, newTitle: String): String
     external fun nativeLibSearch(query: String): String
     external fun nativeLibMergeSessions(idsJson: String, format: String): String
 }
