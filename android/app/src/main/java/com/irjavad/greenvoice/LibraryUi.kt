@@ -103,7 +103,7 @@ object LibraryUi {
             textSize = 10.5f
             typeface = ThemeSystem.fontBold(ctx)
             background = ThemeSystem.flatBox(ctx, bg, tokens.border, 7, 2)
-            setPadding(dp(ctx, 8), dp(2), dp(ctx, 8), dp(2))
+            setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 8), dp(ctx, 2))
         }
     }
 
