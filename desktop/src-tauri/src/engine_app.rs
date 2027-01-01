@@ -2,7 +2,7 @@ use crate::audio::open_capture_stream;
 use crate::sys_platform::{self, HudLiveState};
 use gv_core::config::AppConfig;
 use gv_core::decode::{self, Resampler};
-use gv_core::diarize::Diarizer;
+use gv_core::diarize::{self, Diarizer, SpeakerLock};
 use gv_core::engine::{self, ModelPool};
 use gv_core::library::{
     self, LibraryFolderSummary, LibrarySessionDetail, LibrarySessionView, SaveSessionInput,
@@ -11,13 +11,14 @@ use gv_core::library::{
 use gv_core::models;
 use gv_core::themes;
 use gv_core::tinyasr;
+use gv_core::voiceprints::{self, VoiceprintSummary};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -125,6 +126,7 @@ pub struct ArchiveItem {
 pub struct FileState {
     pub running: bool,
     pub done: bool,
+    pub reset_pending: bool,
     pub phase: String,
     pub current_file: String,
     pub active_lang: String,
@@ -147,6 +149,10 @@ pub struct LiveState {
     pub partial: String,
     pub transcript: String,
     pub diarize_active: bool,
+    pub speakers_count: usize,
+    pub locked_speaker: usize,
+    pub locked_name: String,
+    pub dropped_count: usize,
     pub reset_pending: bool,
     pub error: String,
 }
@@ -161,6 +167,7 @@ pub struct ModelDownloadState {
 pub struct AppShared {
     pub config: Mutex<AppConfig>,
     pub config_path: PathBuf,
+    pub voiceprints_path: PathBuf,
     pub models_dir: PathBuf,
     pub bundled_models_dir: Option<PathBuf>,
     pub ffmpeg_bin: PathBuf,
@@ -170,6 +177,7 @@ pub struct AppShared {
     pub file_cancel: AtomicBool,
     pub live_state: Mutex<LiveState>,
     pub live_stop: AtomicBool,
+    pub live_lock_req: AtomicUsize,
     pub live_level: AtomicU32,
     pub dictation_log: Mutex<Vec<DictationEntry>>,
     pub model_dl: Mutex<ModelDownloadState>,
@@ -196,6 +204,7 @@ impl AppShared {
     pub fn new(app_dir: PathBuf, default_outputs: PathBuf, resource_dir: Option<PathBuf>) -> Self {
         let _ = fs::create_dir_all(&app_dir);
         let config_path = app_dir.join("config.json");
+        let voiceprints_path = app_dir.join("voiceprints.json");
         let models_dir = app_dir.join("models");
         let _ = fs::create_dir_all(&models_dir);
 
@@ -235,6 +244,7 @@ impl AppShared {
         Self {
             config: Mutex::new(config),
             config_path,
+            voiceprints_path,
             models_dir,
             bundled_models_dir,
             ffmpeg_bin,
@@ -244,6 +254,7 @@ impl AppShared {
             file_cancel: AtomicBool::new(false),
             live_state: Mutex::new(LiveState::default()),
             live_stop: AtomicBool::new(false),
+            live_lock_req: AtomicUsize::new(usize::MAX),
             live_level: AtomicU32::new(0),
             dictation_log: Mutex::new(Vec::new()),
             model_dl: Mutex::new(ModelDownloadState::default()),
@@ -298,11 +309,12 @@ fn slice_ring(ring: &VecDeque<f32>, ring_start: u64, start_s: f32, end_s: f32) -
     ring.range(i0..i1).copied().collect()
 }
 
-fn build_diarizer(shared: &AppShared, threshold: f32) -> Diarizer {
-    shared.pool.build_diarizer(
+fn build_diarizer(shared: &AppShared, threshold: f32, max_speakers: usize) -> Diarizer {
+    shared.pool.build_diarizer_with_max(
         &shared.models_dir,
         shared.bundled_models_dir.as_deref(),
         threshold,
+        max_speakers,
     )
 }
 
@@ -341,6 +353,8 @@ pub struct LiveReq {
     pub beam: usize,
     pub use_para: bool,
     pub diarize: bool,
+    pub max_speakers: usize,
+    pub voiceprint_id: String,
     pub hotwords: Vec<String>,
 }
 
@@ -363,18 +377,27 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
         st.running = true;
         st.mode = mode_tag.to_string();
         st.diarize_active = !req.is_dictation && req.diarize;
+        st.speakers_count = 0;
+        st.locked_speaker = 0;
+        st.locked_name.clear();
+        st.dropped_count = 0;
         st.error.clear();
         st.partial.clear();
         st.phase = "در حال آماده‌سازی مدل...".to_string();
     }
     shared.live_stop.store(false, Ordering::Relaxed);
+    shared.live_lock_req.store(usize::MAX, Ordering::Relaxed);
     shared.live_level.store(0, Ordering::Relaxed);
 
     if with_beep {
         sys_platform::beep_start();
     }
 
-    let threshold = shared.config.lock().unwrap().diarize_threshold;
+    let (threshold, vp_threshold, cfg_max_spk) = {
+        let c = shared.config.lock().unwrap();
+        (c.diarize_threshold, c.voiceprint_threshold, c.max_speakers)
+    };
+    let max_spk = if req.max_speakers >= 2 { req.max_speakers } else { cfg_max_spk };
     let hud_mode_kind: u8 = if req.is_dictation {
         0
     } else {
@@ -445,13 +468,27 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
             session.set_context_phrases(&refs, tinyasr::DEFAULT_CONTEXT_SCORE);
         }
 
-        let mut diarizer = if !req.is_dictation && req.diarize {
+        let initial_vp = if !req.voiceprint_id.trim().is_empty() {
+            voiceprints::get_voiceprint(&shared.voiceprints_path, &req.voiceprint_id)
+        } else {
+            None
+        };
+        let has_vp_lock = initial_vp.is_some();
+        let need_diarizer = (!req.is_dictation && req.diarize) || has_vp_lock;
+        let mut diarizer = if need_diarizer {
             shared.live_state.lock().unwrap().phase = "راه‌اندازی مدل تشخیص گوینده...".to_string();
-            Some(build_diarizer(&shared, threshold))
+            Some(build_diarizer(&shared, threshold, max_spk))
         } else {
             None
         };
         let has_diarizer = diarizer.is_some();
+        let mut active_lock: Option<SpeakerLock> = initial_vp
+            .as_ref()
+            .map(|vp| SpeakerLock::new(vp.embedding.clone(), vp_threshold));
+        let mut locked_label: String = initial_vp.map(|v| v.name).unwrap_or_default();
+        if !locked_label.is_empty() {
+            shared.live_state.lock().unwrap().locked_name = locked_label.clone();
+        }
 
         let mic_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         let sys_buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
@@ -522,7 +559,12 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
         let mut last_spk: usize = 0;
         let silence_80ms = vec![0.0f32; 1280];
 
-        let mut handle_events = |events: Vec<tinyasr::Event>, ring: &VecDeque<f32>, ring_start: u64| {
+        let mut handle_events = |events: Vec<tinyasr::Event>,
+                                 ring: &VecDeque<f32>,
+                                 ring_start: u64,
+                                 diarizer: &mut Option<Diarizer>,
+                                 active_lock: &mut Option<SpeakerLock>,
+                                 locked_label: &str| {
             for ev in events {
                 match ev {
                     tinyasr::Event::Commit(words) => {
@@ -532,6 +574,23 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                         if trimmed.is_empty() {
                             continue;
                         }
+                        let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
+                        let s1 = words.last().map(|w| w.end).unwrap_or(s0);
+
+                        if let Some(lock) = active_lock.as_mut() {
+                            let seg = slice_ring(ring, ring_start, s0, s1);
+                            let emb = diarizer
+                                .as_mut()
+                                .map(|d| d.extract_embedding(&seg))
+                                .unwrap_or_default();
+                            if !lock.check(&emb, s0, s1, seg.len()).0 {
+                                let mut st = shared.live_state.lock().unwrap();
+                                st.dropped_count += 1;
+                                st.partial.clear();
+                                continue;
+                            }
+                        }
+
                         if req.is_dictation {
                             let mut to_type = String::new();
                             if typed_any {
@@ -561,17 +620,28 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                             shared.live_state.lock().unwrap().partial.clear();
                         } else {
                             let mut prefix = String::new();
-                            if let Some(ref mut d) = diarizer {
-                                let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
-                                let s1 = words.last().map(|w| w.end).unwrap_or(s0);
+                            let mut spk_cnt = 0usize;
+                            if active_lock.is_some() {
+                                if req.diarize && !locked_label.is_empty() && last_spk != 999 {
+                                    last_spk = 999;
+                                    prefix = format!("\n[{locked_label}]: ");
+                                }
+                                if let Some(d) = diarizer.as_ref() {
+                                    spk_cnt = d.speaker_count();
+                                }
+                            } else if let Some(d) = diarizer.as_mut() {
                                 let seg = slice_ring(ring, ring_start, s0, s1);
                                 let spk = d.identify(&seg);
+                                spk_cnt = d.speaker_count();
                                 if spk != last_spk {
                                     last_spk = spk;
                                     prefix = format!("\n[گوینده {spk}]: ");
                                 }
                             }
                             let mut st = shared.live_state.lock().unwrap();
+                            if spk_cnt > 0 {
+                                st.speakers_count = spk_cnt;
+                            }
                             if !prefix.is_empty() {
                                 if st.transcript.is_empty() {
                                     st.transcript.push_str(prefix.trim_start_matches('\n'));
@@ -608,6 +678,24 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
 
         while !shared.live_stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(55));
+            let lock_cmd = shared.live_lock_req.swap(usize::MAX, Ordering::Relaxed);
+            if lock_cmd != usize::MAX {
+                if lock_cmd == 0 {
+                    active_lock = None;
+                    locked_label.clear();
+                    let mut st = shared.live_state.lock().unwrap();
+                    st.locked_speaker = 0;
+                    st.locked_name.clear();
+                } else if let Some(ref d) = diarizer {
+                    if let Some(cent) = d.centroid(lock_cmd) {
+                        active_lock = Some(SpeakerLock::new(cent, vp_threshold));
+                        locked_label = format!("گوینده {lock_cmd}");
+                        let mut st = shared.live_state.lock().unwrap();
+                        st.locked_speaker = lock_cmd;
+                        st.locked_name = locked_label.clone();
+                    }
+                }
+            }
             let cur_lvl = lvl.swap(0, Ordering::Relaxed);
             shared.live_level.store(cur_lvl, Ordering::Relaxed);
             sys_platform::update_hud_live(HudLiveState {
@@ -646,7 +734,7 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                     }
                 }
                 let evs = session.push(&chunk);
-                handle_events(evs, &ring, ring_start);
+                handle_events(evs, &ring, ring_start, &mut diarizer, &mut active_lock, &locked_label);
             } else if src_str == "system" && last_audio_at.elapsed() > Duration::from_millis(180) && silence_fed < 35 {
                 silence_fed += 1;
                 if has_diarizer {
@@ -658,13 +746,13 @@ pub fn start_live_session(shared: Arc<AppShared>, req: LiveReq, with_beep: bool)
                     }
                 }
                 let evs = session.push(&silence_80ms);
-                handle_events(evs, &ring, ring_start);
+                handle_events(evs, &ring, ring_start, &mut diarizer, &mut active_lock, &locked_label);
             }
         }
 
         drop(_streams);
         let final_evs = session.finish();
-        handle_events(final_evs, &ring, ring_start);
+        handle_events(final_evs, &ring, ring_start, &mut diarizer, &mut active_lock, &locked_label);
 
         shared.live_level.store(0, Ordering::Relaxed);
         sys_platform::update_hud_live(HudLiveState::default());
@@ -689,6 +777,7 @@ pub struct FileJobReq {
     pub use_para: bool,
     pub save_srt: bool,
     pub diarize: bool,
+    pub max_speakers: usize,
     pub hotwords: Vec<String>,
     pub target_folder_id: String,
 }
@@ -776,10 +865,14 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
         use_para,
     )?;
 
-    let threshold = shared.config.lock().unwrap().diarize_threshold;
+    let (threshold, cfg_max_spk) = {
+        let c = shared.config.lock().unwrap();
+        (c.diarize_threshold, c.max_speakers)
+    };
+    let max_spk = if req.max_speakers >= 2 { req.max_speakers } else { cfg_max_spk };
     let mut diarizer = if req.diarize {
         shared.file_state.lock().unwrap().phase = "بارگذاری مدل تشخیص گوینده...".to_string();
-        Some(build_diarizer(shared, threshold))
+        Some(build_diarizer(shared, threshold, max_spk))
     } else {
         None
     };
@@ -808,6 +901,7 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
     let mut last_spk: usize = 0;
     let mut file_text = String::new();
     let mut all_words: Vec<(Option<usize>, tinyasr::Word)> = Vec::new();
+    let mut seg_pieces: Vec<(String, Vec<tinyasr::Word>, Option<Vec<f32>>)> = Vec::new();
     let started = Instant::now();
     let mut samples_fed: u64 = 0;
 
@@ -831,12 +925,13 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
             let s0 = words.first().map(|w| w.start).unwrap_or(0.0);
             let s1 = words.last().map(|w| w.end).unwrap_or(s0);
             let seg = slice_ring(ring, ring_start, s0, s1);
-            let spk = d.identify(&seg);
+            let (spk, emb_opt) = d.identify_with_emb(&seg);
             spk_opt = Some(spk);
             if spk != last_spk {
                 last_spk = spk;
                 prefix = format!("\n[گوینده {spk}]: ");
             }
+            seg_pieces.push((piece.clone(), words.clone(), emb_opt));
         }
 
         if !prefix.is_empty() {
@@ -982,7 +1077,28 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
         }
     }
 
-    let srt_content = engine::words_to_srt(&all_words);
+    let srt_content = if has_diarizer && !seg_pieces.is_empty() && !shared.file_cancel.load(Ordering::Relaxed) {
+        shared.file_state.lock().unwrap().phase = "بهینه‌سازی سراسری گویندگان (مرحله دوم)...".to_string();
+        let embs: Vec<Option<Vec<f32>>> = seg_pieces.iter().map(|(_, _, e)| e.clone()).collect();
+        let labels = diarize::cluster_embeddings_offline(&embs, threshold, max_spk);
+        let mut relabeled_segs: Vec<(usize, String)> = Vec::with_capacity(seg_pieces.len());
+        let mut relabeled_words: Vec<(Option<usize>, tinyasr::Word)> = Vec::new();
+        for ((piece, words, _), spk) in seg_pieces.into_iter().zip(labels.into_iter()) {
+            relabeled_segs.push((spk, piece));
+            for w in words {
+                relabeled_words.push((Some(spk), w));
+            }
+        }
+        file_text = engine::rebuild_diarized_transcript(&relabeled_segs);
+        if total == 1 {
+            let mut st = shared.file_state.lock().unwrap();
+            st.transcript = file_text.clone();
+            st.reset_pending = true;
+        }
+        engine::words_to_srt(&relabeled_words)
+    } else {
+        engine::words_to_srt(&all_words)
+    };
     let final_saved_path = if !req.target_folder_id.trim().is_empty()
         && !shared.file_cancel.load(Ordering::Relaxed)
         && !file_text.trim().is_empty()
@@ -1070,6 +1186,10 @@ pub struct LiveStartDto {
     pub extra_words: String,
     #[serde(default)]
     pub target_folder_id: String,
+    #[serde(default)]
+    pub voiceprint_id: String,
+    #[serde(default)]
+    pub max_speakers: usize,
 }
 
 #[derive(Deserialize)]
@@ -1084,6 +1204,8 @@ pub struct FileStartDto {
     pub extra_words: String,
     #[serde(default)]
     pub target_folder_id: String,
+    #[serde(default)]
+    pub max_speakers: usize,
 }
 
 #[derive(Deserialize)]
@@ -1114,7 +1236,6 @@ fn merge_hotwords(cfg: &AppConfig, shared: &AppShared, profile: &str, extra: &st
     let mut words = cfg.words_for_profile(profile);
     push_csv_words(&mut words, extra);
 
-    // Automatically apply course folder's linked hotword profile + extra terms
     if !folder_id.trim().is_empty() {
         if let Some(f) = library::list_folders(&shared.library_root())
             .into_iter()
@@ -1254,6 +1375,81 @@ pub fn lib_merge_sessions(
     format: String,
 ) -> Result<String, String> {
     library::merge_sessions(&state.library_root(), &ids, &format)
+}
+
+#[tauri::command]
+pub fn lib_extract_speaker(
+    state: tauri::State<'_, Arc<AppShared>>,
+    id: String,
+    speaker: String,
+    new_title: String,
+) -> Result<LibrarySessionDetail, String> {
+    library::extract_speaker_as_new_session(&state.library_root(), &id, &speaker, &new_title)
+}
+
+#[tauri::command]
+pub fn vp_list(state: tauri::State<'_, Arc<AppShared>>) -> Vec<VoiceprintSummary> {
+    voiceprints::list_voiceprints(&state.voiceprints_path)
+}
+
+#[tauri::command]
+pub async fn vp_enroll_mic(
+    state: tauri::State<'_, Arc<AppShared>>,
+    name: String,
+    duration_sec: Option<u32>,
+) -> Result<VoiceprintSummary, String> {
+    let shared = Arc::clone(&state);
+    let secs = duration_sec.unwrap_or(5).clamp(3, 10);
+    tauri::async_runtime::spawn_blocking(move || {
+        if shared.live_state.lock().unwrap().running {
+            return Err("ابتدا استودیو زنده یا تایپ سراسری را متوقف کنید.".to_string());
+        }
+        let buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
+        let lvl = Arc::new(AtomicU32::new(0));
+        let stream = open_capture_stream(false, None, Arc::clone(&buf), Arc::clone(&lvl))?;
+        let mut pcm: Vec<f32> = Vec::with_capacity(secs as usize * 16_000);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(secs as u64) {
+            thread::sleep(Duration::from_millis(60));
+            let cur_lvl = lvl.swap(0, Ordering::Relaxed);
+            shared.live_level.store(cur_lvl, Ordering::Relaxed);
+            pcm.extend(buf.lock().unwrap().drain(..));
+        }
+        drop(stream);
+        shared.live_level.store(0, Ordering::Relaxed);
+        let mut emb = shared
+            .pool
+            .load_diarizer_embedder(&shared.models_dir, shared.bundled_models_dir.as_deref())
+            .ok_or_else(|| "مدل عصبی CAM++ نصب یا آماده نیست.".to_string())?;
+        voiceprints::enroll_voiceprint(&shared.voiceprints_path, &name, &pcm, emb.as_mut())
+    })
+    .await
+    .map_err(|e| format!("خطا در ثبت صدا: {e}"))?
+}
+
+#[tauri::command]
+pub fn vp_rename(
+    state: tauri::State<'_, Arc<AppShared>>,
+    id: String,
+    new_name: String,
+) -> Result<VoiceprintSummary, String> {
+    voiceprints::rename_voiceprint(&state.voiceprints_path, &id, &new_name)
+}
+
+#[tauri::command]
+pub fn vp_delete(state: tauri::State<'_, Arc<AppShared>>, id: String) -> Result<(), String> {
+    voiceprints::delete_voiceprint(&state.voiceprints_path, &id)?;
+    let mut c = state.config.lock().unwrap();
+    if c.dictation_voiceprint_id == id {
+        c.dictation_voiceprint_id.clear();
+        let _ = c.save(&state.config_path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn live_lock_speaker(state: tauri::State<'_, Arc<AppShared>>, speaker_num: usize) {
+    state.live_lock_req.store(speaker_num, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -1403,6 +1599,8 @@ pub fn toggle_dictation_core(shared: &Arc<AppShared>, check_enabled: bool) -> Re
             beam: cfg.dictation_beam.max(1),
             use_para: false,
             diarize: false,
+            max_speakers: cfg.max_speakers,
+            voiceprint_id: cfg.dictation_voiceprint_id.clone(),
             hotwords: cfg.words_for_profile(&cfg.dictation_hotword_profile),
         };
         start_live_session(Arc::clone(shared), req, true)?;
@@ -1437,6 +1635,8 @@ pub fn start_live(state: tauri::State<'_, Arc<AppShared>>, payload: LiveStartDto
         beam: payload.beam.max(1),
         use_para: payload.para,
         diarize: payload.diarize,
+        max_speakers: payload.max_speakers,
+        voiceprint_id: payload.voiceprint_id,
         hotwords,
     };
     start_live_session(Arc::clone(&state), req, false)
@@ -1494,6 +1694,7 @@ pub fn start_file_job(state: tauri::State<'_, Arc<AppShared>>, payload: FileStar
         use_para: payload.para,
         save_srt: payload.srt,
         diarize: payload.diarize,
+        max_speakers: payload.max_speakers,
         hotwords,
         target_folder_id: payload.target_folder_id,
     };
@@ -1547,6 +1748,10 @@ pub fn get_state(state: tauri::State<'_, Arc<AppShared>>, live_since: usize, fil
         "level": state.live_level.load(Ordering::Relaxed),
         "partial": lv.partial,
         "diarize_active": lv.diarize_active,
+        "speakers_count": lv.speakers_count,
+        "locked_speaker": lv.locked_speaker,
+        "locked_name": lv.locked_name,
+        "dropped_count": lv.dropped_count,
         "error": lv.error,
         "reset": reset,
         "total_len": l_len,
@@ -1555,16 +1760,22 @@ pub fn get_state(state: tauri::State<'_, Arc<AppShared>>, live_since: usize, fil
     });
     drop(lv);
 
-    let fl = state.file_state.lock().unwrap();
+    let mut fl = state.file_state.lock().unwrap();
     let f_len = fl.transcript.len();
-    let f_delta = if file_since <= f_len && fl.transcript.is_char_boundary(file_since) {
-        &fl.transcript[file_since..]
+    let f_reset = fl.reset_pending || file_since > f_len;
+    fl.reset_pending = false;
+    let (f_delta, f_full) = if f_reset {
+        ("", fl.transcript.as_str())
+    } else if fl.transcript.is_char_boundary(file_since) {
+        (&fl.transcript[file_since..], "")
     } else {
-        ""
+        ("", "")
     };
     let fj = serde_json::json!({
         "running": fl.running,
         "done": fl.done,
+        "reset": f_reset,
+        "full_text": f_full,
         "phase": fl.phase,
         "current_file": fl.current_file,
         "active_lang": fl.active_lang,

@@ -362,7 +362,7 @@
       <img class="brand-logo" src="logo.png" alt="Green Voice Logo">
       <div>
         <h1>Green Voice</h1>
-        <span class="ver">v4.4 · ALL-IN-ONE OFFLINE</span>
+        <span class="ver">v4.5 · ALL-IN-ONE OFFLINE</span>
       </div>
     </div>
 
@@ -477,6 +477,15 @@
           </div>
 
           <div>
+            <div class="sec-head">
+              <span>فیلتر گوینده (فقط صدای من)</span>
+              <button type="button" class="btn btn-sm btn-accent" onclick="openVpModal()">+ ثبت صدای من (۵ ثانیه)</button>
+            </div>
+            <select id="cfgDictVoiceprint" onchange="saveConfigFromUi()"></select>
+            <div class="row-meta">با انتخاب پروفایل صدا، در محیط شلوغ فقط صدای همان فرد تایپ می‌شود.</div>
+          </div>
+
+          <div>
             <div class="sec-head"><span>پروفایل کلیدواژه‌های تایپ</span></div>
             <select id="cfgDictProfile" onchange="saveConfigFromUi()"></select>
           </div>
@@ -576,13 +585,30 @@
 
           <div class="toggle-row">
             <div>
-              <strong>تشخیص گوینده (گوینده ۱ / گوینده ۲)</strong>
-              <small>تفکیک افراد با مدل عصبی CAM++ کش‌شده و فوری</small>
+              <strong>تشخیص گوینده (گوینده ۱ / گوینده ۲ ...)</strong>
+              <small>تفکیک افراد با CAM++ + امکان قفل لحظه‌ای روی یک گوینده</small>
             </div>
             <label class="switch">
               <input type="checkbox" id="liveDiarize">
               <span class="slider"></span>
             </label>
+          </div>
+
+          <div style="display:grid; grid-template-columns:1fr 115px; gap:8px;">
+            <div>
+              <div class="sec-head"><span>قفل روی پروفایل صدا (اختیاری)</span></div>
+              <select id="liveVoiceprintSelect"></select>
+            </div>
+            <div>
+              <div class="sec-head"><span>سقف گوینده</span></div>
+              <select id="liveMaxSpeakers">
+                <option value="4">۴ نفر</option>
+                <option value="6">۶ نفر</option>
+                <option value="10" selected>۱۰ نفر</option>
+                <option value="15">۱۵ نفر</option>
+                <option value="20">۲۰ نفر</option>
+              </select>
+            </div>
           </div>
 
           <div class="checks">
@@ -612,6 +638,15 @@
               <span class="mono" id="liveLangActive">—</span>
             </div>
             <div class="bar-track"><div class="bar-fill" id="liveVu"></div></div>
+          </div>
+
+          <!-- نوار قفل لحظه‌ای گوینده (فقط هنگام فعال بودن تشخیص گوینده یا قفل صدا) -->
+          <div id="liveSpeakerLockBar" class="hidden" style="padding:10px 12px; border:2.5px solid var(--border); border-radius:10px; background:var(--card-alt); display:flex; flex-direction:column; gap:7px;">
+            <div class="sec-head" style="margin:0;">
+              <span id="liveLockStatusTitle">🔒 قفل لحظه‌ای روی یک گوینده</span>
+              <span class="pill" id="liveDroppedBadge">۰ جمله فیلتر شد</span>
+            </div>
+            <div class="folder-strip" id="liveSpeakerChips"></div>
           </div>
 
           <div>
@@ -673,13 +708,25 @@
 
           <div class="toggle-row">
             <div>
-              <strong>تشخیص گوینده (گوینده ۱ / گوینده ۲)</strong>
-              <small>مناسب مصاحبه، پادکست، جلسه و ویدیوهای چندنفره</small>
+              <strong>تشخیص گوینده ۲ مرحله‌ای (دقت بالا)</strong>
+              <small>خوشه‌بندی سراسری کل فایل برای تفکیک دقیق‌تر چند نفر</small>
             </div>
             <label class="switch">
               <input type="checkbox" id="fileDiarize">
               <span class="slider"></span>
             </label>
+          </div>
+
+          <div>
+            <div class="sec-head"><span>حداکثر تعداد گویندگان فایل</span></div>
+            <select id="fileMaxSpeakers">
+              <option value="2">۲ نفر (مصاحبه دونفره)</option>
+              <option value="4">۴ نفر</option>
+              <option value="6">۶ نفر</option>
+              <option value="10" selected>خودکار تا ۱۰ نفر</option>
+              <option value="15">تا ۱۵ نفر</option>
+              <option value="20">تا ۲۰ نفر (میزگرد شلوغ)</option>
+            </select>
           </div>
 
           <div class="checks">
@@ -796,6 +843,7 @@
                 <button class="btn btn-sm btn-primary" id="edTabTxtBtn" onclick="switchEditorSubtab('txt')">متن جلسه (TXT)</button>
                 <button class="btn btn-sm hidden" id="edTabSrtBtn" onclick="switchEditorSubtab('srt')">زیرنویس (SRT)</button>
                 <button class="btn btn-sm btn-accent hidden" id="edSpeakersBtn" onclick="openSpeakerModal()">👥 نام‌گذاری گویندگان</button>
+                <button class="btn btn-sm btn-info hidden" id="edExtractSpkBtn" onclick="openExtractSpeakerModal()">✂️ فقط یک گوینده</button>
               </div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <button class="btn btn-sm btn-primary" onclick="saveOpenSession()">💾 ذخیره تغییرات</button>
@@ -851,6 +899,24 @@
             <div class="seg-2" id="saveModeGroup">
               <button class="seg" data-val="next_to_file">کنار فایل اصلی</button>
               <button class="seg" data-val="output_dir">پوشه خروجی‌ها</button>
+            </div>
+          </div>
+
+          <div style="padding:12px; border:2.5px solid var(--border); border-radius:10px; background:var(--card-alt); display:flex; flex-direction:column; gap:10px;">
+            <div class="sec-head" style="margin:0;">
+              <span>🎙 پروفایل‌های صدا (برای قفل گوینده و «فقط صدای من»)</span>
+              <button class="btn btn-sm btn-primary" onclick="openVpModal()">+ ثبت صدای جدید</button>
+            </div>
+            <div class="list-scroll" id="vpListBox" style="max-height:180px;"></div>
+            <div>
+              <div class="sec-head">
+                <span>حساسیت قفل گوینده</span>
+                <span class="mono" id="vpThreshLabel">متعادل (0.48)</span>
+              </div>
+              <input type="range" id="cfgVpThreshold" min="0.35" max="0.65" step="0.02" value="0.48"
+                oninput="updateVpThreshLabel(this.value)"
+                onchange="saveConfigFromUi()">
+              <div class="row-meta">کمتر = منعطف‌تر در محیط با اکو | بیشتر = سخت‌گیرتر در رد صدای دیگران</div>
             </div>
           </div>
 
@@ -1037,6 +1103,46 @@
   </div>
 </div>
 
+<!-- مودال ۴: ثبت اثر انگشت صوتی ۵ ثانیه‌ای (صدای من / استاد) -->
+<div class="modal-backdrop hidden" id="vpModal" onclick="if(event.target===this && !vpRecording)closeModal('vpModal')">
+  <div class="neo modal-box" style="max-width:460px;">
+    <div class="sec-head" style="margin:0;">
+      <strong style="font-size:15.5px;">🎙 ثبت پروفایل صدا (۵ ثانیه)</strong>
+      <button class="btn btn-sm" id="vpCloseBtn" onclick="closeModal('vpModal')">✕</button>
+    </div>
+    <p class="row-meta" style="line-height:1.7;">نام پروفایل (مثلاً «صدای من» یا «استاد») را بنویسید، روی شروع بزنید و ۵ ثانیه به‌طور عادی و واضح صحبت کنید.</p>
+    <input type="text" id="vpNameInput" placeholder="مثلاً: صدای من" value="صدای من">
+    <div class="vu-card">
+      <div class="stats-row">
+        <span id="vpRecStatus">آماده ضبط نمونه ۵ ثانیه‌ای</span>
+        <span class="mono" id="vpCountdown">00:05</span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="vpProgBar"></div></div>
+    </div>
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-primary" id="vpStartRecBtn" style="flex:1;" onclick="startVpEnroll()">🎙 شروع ضبط ۵ ثانیه‌ای</button>
+      <button class="btn" id="vpCancelBtn" onclick="closeModal('vpModal')">انصراف</button>
+    </div>
+  </div>
+</div>
+
+<!-- مودال ۵: استخراج خالص صحبت‌های یک گوینده در کتابخانه -->
+<div class="modal-backdrop hidden" id="extractSpkModal" onclick="if(event.target===this)closeModal('extractSpkModal')">
+  <div class="neo modal-box" style="max-width:460px;">
+    <div class="sec-head" style="margin:0;">
+      <strong style="font-size:15.5px;">✂️ استخراج خالص یک گوینده</strong>
+      <button class="btn btn-sm" onclick="closeModal('extractSpkModal')">✕</button>
+    </div>
+    <p class="row-meta" style="line-height:1.7;">یک گوینده را انتخاب کنید تا فقط صحبت‌های او (بدون بقیه افراد) به‌عنوان یک جلسه تمیز جدید در همین پوشه ذخیره شود:</p>
+    <div class="folder-strip" id="extractSpkChips"></div>
+    <input type="text" id="extractSpkTitle" placeholder="عنوان جلسه جدید (اختیاری)">
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-primary" style="flex:1;" onclick="confirmExtractSpeaker()">ساخت جزوه خالص این گوینده</button>
+      <button class="btn" onclick="closeModal('extractSpkModal')">انصراف</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -1063,6 +1169,12 @@
   let edSubtab = 'txt';
   let edDraftTxt = '', edDraftSrt = '', edPinned = false, edDirty = false;
 
+  // Voiceprints & Speaker Lock state
+  let voiceprints = [];
+  let vpRecording = false;
+  let extractChosenSpeaker = '';
+  let lastLiveSpkCount = -1, lastLiveLockedSpk = -1, lastLiveLockedName = '';
+
   // Modals state
   let saveCtx = null;
   let fmEditId = null, fmReturnTarget = 'library', fmIcon = '📚', fmColor = '#22C55E';
@@ -1081,7 +1193,7 @@
   function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !recordingHk) {
-      ['saveModal', 'folderModal', 'speakerModal'].forEach(closeModal);
+      if (!vpRecording) ['saveModal', 'folderModal', 'speakerModal', 'vpModal', 'extractSpkModal'].forEach(closeModal);
     }
   });
 
@@ -1542,8 +1654,9 @@
     srtBtn.className = 'btn btn-sm' + (edSubtab === 'srt' ? ' btn-primary' : '');
     srtBtn.classList.toggle('hidden', !edDraftSrt.trim());
 
-    const spkBtn = document.getElementById('edSpeakersBtn');
-    spkBtn.classList.toggle('hidden', !(openDetail.speakers && openDetail.speakers.length));
+    const hasSpk = !!(openDetail.speakers && openDetail.speakers.length);
+    document.getElementById('edSpeakersBtn').classList.toggle('hidden', !hasSpk);
+    document.getElementById('edExtractSpkBtn').classList.toggle('hidden', !hasSpk);
   }
 
   function updateEditorStats() {
@@ -1897,6 +2010,214 @@
   // =========================================================================
   // Initialization & Native Drag-Drop
   // =========================================================================
+  // =========================================================================
+  // Voiceprints, Live Speaker Lock & Extract Speaker (v4.5)
+  // =========================================================================
+  function updateVpThreshLabel(v) {
+    const n = parseFloat(v || '0.48');
+    const tag = n <= 0.42 ? 'منعطف' : (n >= 0.56 ? 'سخت‌گیر' : 'متعادل');
+    const el = document.getElementById('vpThreshLabel');
+    if (el) el.textContent = `${tag} (${n.toFixed(2)})`;
+  }
+
+  async function refreshVoiceprints() {
+    try {
+      voiceprints = await invoke('vp_list');
+    } catch (_) { voiceprints = []; }
+    populateVoiceprintSelects();
+    renderVoiceprintList();
+  }
+
+  function populateVoiceprintSelects() {
+    const dictSel = document.getElementById('cfgDictVoiceprint');
+    if (dictSel) {
+      const cur = appCfg?.dictation_voiceprint_id || '';
+      dictSel.innerHTML = '<option value="">همه صداها (عادی)</option>';
+      voiceprints.forEach(vp => {
+        const opt = document.createElement('option');
+        opt.value = vp.id;
+        opt.textContent = `🔒 فقط صدای ${vp.name}`;
+        dictSel.appendChild(opt);
+      });
+      dictSel.value = voiceprints.some(v => v.id === cur) ? cur : '';
+    }
+
+    const liveSel = document.getElementById('liveVoiceprintSelect');
+    if (liveSel) {
+      const prev = liveSel.value;
+      liveSel.innerHTML = '<option value="">بدون قفل اولیه (همه گویندگان)</option>';
+      voiceprints.forEach(vp => {
+        const opt = document.createElement('option');
+        opt.value = vp.id;
+        opt.textContent = `🔒 فقط ${vp.name}`;
+        liveSel.appendChild(opt);
+      });
+      if (voiceprints.some(v => v.id === prev)) liveSel.value = prev;
+    }
+  }
+
+  function renderVoiceprintList() {
+    const box = document.getElementById('vpListBox');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!voiceprints.length) {
+      box.innerHTML = '<div class="row-meta" style="padding:8px;">هنوز پروفایل صدایی ثبت نشده است؛ روی «+ ثبت صدای جدید» بزنید و ۵ ثانیه صحبت کنید.</div>';
+      return;
+    }
+    voiceprints.forEach(vp => {
+      const div = document.createElement('div');
+      div.className = 'row-card';
+      div.innerHTML = `<div class="row-main"><strong>🎙 ${escHtml(vp.name)}</strong><div class="row-meta">${(vp.duration_sec || 5).toFixed(1)} ثانیه · آماده قفل گوینده</div></div>`;
+      const acts = document.createElement('div');
+      acts.style.display = 'flex'; acts.style.gap = '6px';
+      const ren = document.createElement('button');
+      ren.className = 'btn btn-sm'; ren.textContent = 'تغییر نام';
+      ren.onclick = async () => {
+        const nn = prompt('نام جدید پروفایل صدا:', vp.name);
+        if (nn && nn.trim()) {
+          await invoke('vp_rename', { id: vp.id, newName: nn.trim() });
+          await refreshVoiceprints();
+          toast('نام پروفایل به‌روزرسانی شد');
+        }
+      };
+      const del = document.createElement('button');
+      del.className = 'btn btn-sm btn-danger'; del.textContent = 'حذف';
+      del.onclick = async () => {
+        if (!confirm(`پروفایل صدای «${vp.name}» حذف شود؟`)) return;
+        await invoke('vp_delete', { id: vp.id });
+        if (appCfg && appCfg.dictation_voiceprint_id === vp.id) appCfg.dictation_voiceprint_id = '';
+        await refreshVoiceprints();
+        toast('پروفایل صدا حذف شد');
+      };
+      acts.append(ren, del);
+      div.appendChild(acts);
+      box.appendChild(div);
+    });
+  }
+
+  function openVpModal() {
+    document.getElementById('vpRecStatus').textContent = 'آماده ضبط نمونه ۵ ثانیه‌ای';
+    document.getElementById('vpCountdown').textContent = '00:05';
+    document.getElementById('vpProgBar').style.width = '0%';
+    document.getElementById('vpProgBar').classList.remove('moving');
+    document.getElementById('vpModal').classList.remove('hidden');
+    setTimeout(() => document.getElementById('vpNameInput').focus(), 40);
+  }
+
+  async function startVpEnroll() {
+    if (vpRecording) return;
+    const name = document.getElementById('vpNameInput').value.trim();
+    if (!name) { toast('نام پروفایل صدا را وارد کنید'); return; }
+
+    vpRecording = true;
+    const btn = document.getElementById('vpStartRecBtn');
+    const cancelBtn = document.getElementById('vpCancelBtn');
+    const closeBtn = document.getElementById('vpCloseBtn');
+    btn.disabled = true; cancelBtn.disabled = true; closeBtn.disabled = true;
+    btn.textContent = 'در حال ضبط... واضح صحبت کنید';
+    document.getElementById('vpRecStatus').textContent = 'در حال ضبط صدای شما (۵ ثانیه)...';
+    document.getElementById('vpProgBar').classList.add('moving');
+
+    const startMs = Date.now();
+    const timer = setInterval(() => {
+      const el = (Date.now() - startMs) / 1000;
+      const pct = Math.min(100, (el / 5) * 100);
+      const rem = Math.max(0, Math.ceil(5 - el));
+      document.getElementById('vpProgBar').style.width = pct.toFixed(0) + '%';
+      document.getElementById('vpCountdown').textContent = `00:0${rem}`;
+    }, 120);
+
+    try {
+      const created = await invoke('vp_enroll_mic', { name, durationSec: 5 });
+      clearInterval(timer);
+      document.getElementById('vpProgBar').style.width = '100%';
+      await refreshVoiceprints();
+      closeModal('vpModal');
+      toast(`پروفایل صدای «${created.name}» با موفقیت ثبت شد`);
+    } catch (e) {
+      clearInterval(timer);
+      alert(e);
+    } finally {
+      vpRecording = false;
+      btn.disabled = false; cancelBtn.disabled = false; closeBtn.disabled = false;
+      btn.textContent = '🎙 شروع ضبط ۵ ثانیه‌ای';
+      document.getElementById('vpProgBar').classList.remove('moving');
+    }
+  }
+
+  function renderLiveSpeakerChips(count, lockedSpk, lockedName) {
+    const chips = document.getElementById('liveSpeakerChips');
+    const title = document.getElementById('liveLockStatusTitle');
+    if (!chips) return;
+    chips.innerHTML = '';
+
+    title.textContent = lockedName
+      ? `🔒 قفل فعال روی: ${lockedName} (بقیه صداها نادیده گرفته می‌شوند)`
+      : '🔓 همه گویندگان ثبت می‌شوند — برای قفل روی یک نفر کلیک کنید:';
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'folder-pill' + (!lockedName ? ' active' : '');
+    if (!lockedName) allBtn.style.background = 'var(--primary)';
+    allBtn.innerHTML = '<span>🔓 همه گویندگان</span>';
+    allBtn.onclick = () => invoke('live_lock_speaker', { speakerNum: 0 });
+    chips.appendChild(allBtn);
+
+    for (let i = 1; i <= count; i++) {
+      const isL = lockedSpk === i;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'folder-pill' + (isL ? ' active' : '');
+      if (isL) b.style.background = '#EF4444';
+      b.innerHTML = `<span>${isL ? '🔒' : '👤'} گوینده ${i}</span>`;
+      b.onclick = () => invoke('live_lock_speaker', { speakerNum: isL ? 0 : i });
+      chips.appendChild(b);
+    }
+  }
+
+  function openExtractSpeakerModal() {
+    if (!openDetail || !openDetail.speakers || !openDetail.speakers.length) return;
+    extractChosenSpeaker = openDetail.speakers[0];
+    document.getElementById('extractSpkTitle').value = `${openDetail.title} — فقط ${extractChosenSpeaker}`;
+    renderExtractSpeakerChips();
+    document.getElementById('extractSpkModal').classList.remove('hidden');
+  }
+
+  function renderExtractSpeakerChips() {
+    const wrap = document.getElementById('extractSpkChips');
+    wrap.innerHTML = '';
+    (openDetail?.speakers || []).forEach(spk => {
+      const act = spk === extractChosenSpeaker;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'folder-pill' + (act ? ' active' : '');
+      if (act) b.style.background = 'var(--primary)';
+      b.innerHTML = `<span>👤 ${escHtml(spk)}</span>`;
+      b.onclick = () => {
+        extractChosenSpeaker = spk;
+        document.getElementById('extractSpkTitle').value = `${openDetail.title} — فقط ${spk}`;
+        renderExtractSpeakerChips();
+      };
+      wrap.appendChild(b);
+    });
+  }
+
+  async function confirmExtractSpeaker() {
+    if (!openDetail || !extractChosenSpeaker) return;
+    const newTitle = document.getElementById('extractSpkTitle').value.trim();
+    try {
+      const created = await invoke('lib_extract_speaker', {
+        id: openDetail.id,
+        speaker: extractChosenSpeaker,
+        newTitle
+      });
+      closeModal('extractSpkModal');
+      await refreshLibrary();
+      await openSessionInEditor(created.id);
+      toast(`جزوه خالص «${extractChosenSpeaker}» ساخته شد`);
+    } catch (e) { alert(e); }
+  }
+
   async function initApp() {
     try { palettes = await invoke('get_themes'); } catch (_) { palettes = []; }
     try {
@@ -1927,8 +2248,12 @@
     const th = Number(appCfg.diarize_threshold || 0.50);
     document.getElementById('cfgThreshold').value = th.toFixed(2);
     document.getElementById('threshValLabel').textContent = th.toFixed(2);
+    const vth = Number(appCfg.voiceprint_threshold || 0.48);
+    document.getElementById('cfgVpThreshold').value = vth.toFixed(2);
+    updateVpThreshLabel(vth);
 
     populateProfileSelects();
+    await refreshVoiceprints();
     await refreshLibrary();
     refreshDictationLog();
     refreshModels();
@@ -1975,6 +2300,8 @@
     appCfg.hud_always_visible = document.getElementById('cfgHudAlways').checked;
     appCfg.hud_position = document.getElementById('cfgHudPos').value;
     appCfg.diarize_threshold = parseFloat(document.getElementById('cfgThreshold').value || '0.50');
+    appCfg.voiceprint_threshold = parseFloat(document.getElementById('cfgVpThreshold').value || '0.48');
+    appCfg.dictation_voiceprint_id = document.getElementById('cfgDictVoiceprint')?.value || '';
     appCfg.font_size = parseInt(document.getElementById('cfgFontSize').value || '15', 10);
     await persistConfig();
   }
@@ -2125,7 +2452,9 @@
           diarize: document.getElementById('liveDiarize').checked,
           profile: document.getElementById('liveProfileSelect').value,
           extra_words: document.getElementById('liveExtraWords').value,
-          target_folder_id: document.getElementById('liveTargetFolder').value || ''
+          target_folder_id: document.getElementById('liveTargetFolder').value || '',
+          voiceprint_id: document.getElementById('liveVoiceprintSelect').value || '',
+          max_speakers: parseInt(document.getElementById('liveMaxSpeakers').value || '10', 10)
         }
       });
     } catch (e) { alert(e); }
@@ -2179,7 +2508,8 @@
           diarize: document.getElementById('fileDiarize').checked,
           profile: document.getElementById('fileProfileSelect').value,
           extra_words: document.getElementById('fileExtraWords').value,
-          target_folder_id: document.getElementById('fileTargetFolder').value || ''
+          target_folder_id: document.getElementById('fileTargetFolder').value || '',
+          max_speakers: parseInt(document.getElementById('fileMaxSpeakers').value || '10', 10)
         }
       });
     } catch (e) { alert(e); }
@@ -2363,6 +2693,22 @@
         if (atEnd) ta.scrollTop = ta.scrollHeight;
         updateCounts();
       }
+      const lockBar = document.getElementById('liveSpeakerLockBar');
+      const showLockBar = isStudio && (lv.diarize_active || !!lv.locked_name || (lv.speakers_count || 0) > 0);
+      lockBar.classList.toggle('hidden', !showLockBar);
+      if (showLockBar) {
+        const sc = lv.speakers_count || 0;
+        const ls = lv.locked_speaker || 0;
+        const ln = lv.locked_name || '';
+        document.getElementById('liveDroppedBadge').textContent = `${lv.dropped_count || 0} جمله فیلتر شد`;
+        if (sc !== lastLiveSpkCount || ls !== lastLiveLockedSpk || ln !== lastLiveLockedName) {
+          lastLiveSpkCount = sc; lastLiveLockedSpk = ls; lastLiveLockedName = ln;
+          renderLiveSpeakerChips(sc, ls, ln);
+        }
+      } else {
+        lastLiveSpkCount = -1;
+      }
+
       if (isStudio && lv.partial) {
         document.getElementById('livePartial').innerHTML = '<strong>' + escHtml(lv.partial) + '</strong>';
       } else if (isStudio) {
@@ -2371,7 +2717,13 @@
 
       document.getElementById('fileStartBtn').disabled = fl.running;
       document.getElementById('fileStopBtn').disabled = !fl.running;
-      if (fl.delta) {
+      if (fl.reset) {
+        const ta = document.getElementById('fileTranscript');
+        ta.value = fl.full_text || '';
+        fileOffset = fl.total_len;
+        ta.scrollTop = ta.scrollHeight;
+        updateCounts();
+      } else if (fl.delta) {
         const ta = document.getElementById('fileTranscript');
         const atEnd = ta.scrollHeight - ta.scrollTop - ta.clientHeight < 60;
         ta.value += fl.delta;
