@@ -1,7 +1,6 @@
 package com.irjavad.greenvoice
 
 import android.Manifest
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -51,34 +50,38 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), LibraryHostCallbacks {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var tokens: GvTokens
 
-    // Navigation state (Settings is a clean overlay opened from the top-bar Gear icon)
+    // Navigation state: 0=Live, 1=File, 2=Library, 3=Bubble; Settings via Gear icon
     private var activeTab = 0
     private var settingsOpen = false
 
-    // Persistent data state (never wiped on tab switch OR theme change!)
+    // Persistent Live Studio state
     private var liveLang = "fa"
     private var liveDiarize = false
     private var livePara = true
     private var liveFast = false
+    private var liveTargetFolderId = ""
     private var liveTranscriptText = ""
     private var livePartialText = "پیش‌نویس لحظه‌ای هنگام صحبت اینجا ظاهر می‌شود..."
     private val liveStopFlag = AtomicBoolean(false)
     private var liveRunning = false
 
+    // Persistent File & Video state
     private var fileLang = "fa"
     private var fileDiarize = false
     private var filePara = true
     private var fileFast = false
+    private var fileTargetFolderId = ""
     private var pickedUri: Uri? = null
     private var pickedName: String = ""
     private var fileTranscriptText = ""
     private var fileByteOffset = 0
     private var fileHasSrt = false
+    private var fileLastDurationSec = 0.0
     private var fileStageRunning = false
     private val fileDecodeCancel = AtomicBoolean(false)
     private var filePolling = false
@@ -93,8 +96,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingExportContent = ""
     private var pendingExportMime = "text/plain"
 
-    // Persistent Tab Views
-    private var tabViews = arrayOfNulls<View>(3)
+    // Persistent Tab Views (4 tabs stay alive — zero state loss!)
+    private var tabViews = arrayOfNulls<View>(4)
     private var settingsView: View? = null
     private val navBtns = mutableListOf<Button>()
     private var bottomNavBar: LinearLayout? = null
@@ -103,7 +106,10 @@ class MainActivity : AppCompatActivity() {
     private var unpackBanner: LinearLayout? = null
     private var unpackBannerTv: TextView? = null
 
+    private var libraryController: LibraryUi.LibraryTabController? = null
+
     // Live tab widgets
+    private var liveFolderBtn: Button? = null
     private var liveStatusTv: TextView? = null
     private var liveVuMeter: NeoVuMeter? = null
     private var livePartialTv: TextView? = null
@@ -113,6 +119,7 @@ class MainActivity : AppCompatActivity() {
     private var liveStopBtn: Button? = null
 
     // File tab widgets
+    private var fileFolderBtn: Button? = null
     private var fileNameTv: TextView? = null
     private var fileStageBadgeTv: TextView? = null
     private var fileStatusTv: TextView? = null
@@ -154,10 +161,30 @@ class MainActivity : AppCompatActivity() {
         toast("دسترسی‌ها به‌روزرسانی شد")
     }
 
+    // =========================================================================
+    // LibraryHostCallbacks Implementation
+    // =========================================================================
+    override fun getTokens(): GvTokens = tokens
+    override fun getEditorFontSize(): Float = getOutFontSize()
+    override fun onCopyText(text: String) = copyToClipboard(text)
+    override fun onShareText(text: String) = sharePlainText(text)
+    override fun onExportToDownloads(content: String, suggestedName: String, mime: String) =
+        saveDirectlyToDownloads(content, suggestedName, mime)
+    override fun onExportChoosePath(content: String, suggestedName: String, mime: String) {
+        pendingExportContent = content
+        pendingExportMime = mime
+        saveDocLauncher.launch(suggestedName)
+    }
+    override fun onLibraryChanged() {
+        libraryController?.refresh()
+        refreshFolderTargetButtons()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tokens = ThemeSystem.current(this)
         modelsReady = ModelManager.isReady(this)
+        LibraryStore.ensureInit(this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -179,6 +206,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshBubbleHistoryUi()
+        libraryController?.refresh()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -290,7 +318,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // UI Builder Helpers (Vazirmatn + Hard-Shadow Neobrutalism)
+    // UI Helpers
     // =========================================================================
     private fun dp(v: Int): Int = ThemeSystem.dp(this, v)
 
@@ -316,10 +344,7 @@ class MainActivity : AppCompatActivity() {
                 borderDp = 2,
                 shadowDp = if (compact) 2 else 3
             )
-            minHeight = 0
-            minimumHeight = 0
-            minWidth = 0
-            minimumWidth = 0
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
             setPadding(
                 dp(if (compact) 10 else 14),
                 dp(if (compact) 7 else 10),
@@ -354,48 +379,39 @@ class MainActivity : AppCompatActivity() {
                 if (alt) tokens.cardAlt else tokens.card,
                 tokens.border,
                 tokens.shadow,
-                radiusDp = 13,
-                borderDp = 3,
-                shadowDp = 4
+                radiusDp = 13, borderDp = 3, shadowDp = 4
             )
             setPadding(dp(14), dp(14), dp(14), dp(18))
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
         }
     }
 
-    private fun makeTitle(text: String): TextView {
-        return TextView(this).apply {
-            this.text = text
-            setTextColor(tokens.text)
-            textSize = 15f
-            typeface = ThemeSystem.fontExtraBold(this@MainActivity)
-            setPadding(0, 0, 0, dp(4))
-        }
+    private fun makeTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        setTextColor(tokens.text)
+        textSize = 15f
+        typeface = ThemeSystem.fontExtraBold(this@MainActivity)
+        setPadding(0, 0, 0, dp(4))
     }
 
-    private fun makeSubtitle(text: String): TextView {
-        return TextView(this).apply {
-            this.text = text
-            setTextColor(tokens.muted)
-            textSize = 11.5f
-            typeface = ThemeSystem.fontRegular(this@MainActivity)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            setPadding(0, 0, 0, dp(10))
-        }
+    private fun makeSubtitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        setTextColor(tokens.muted)
+        textSize = 11.5f
+        typeface = ThemeSystem.fontRegular(this@MainActivity)
+        setLineSpacing(dp(2).toFloat(), 1f)
+        setPadding(0, 0, 0, dp(10))
     }
 
-    private fun makeBadge(text: String, bg: Int, fg: Int): TextView {
-        return TextView(this).apply {
-            this.text = text
-            setTextColor(fg)
-            textSize = 11f
-            typeface = ThemeSystem.fontBold(this@MainActivity)
-            background = ThemeSystem.flatBox(this@MainActivity, bg, tokens.border, 7, 2)
-            setPadding(dp(9), dp(3), dp(9), dp(3))
-        }
+    private fun makeBadge(text: String, bg: Int, fg: Int): TextView = TextView(this).apply {
+        this.text = text
+        setTextColor(fg)
+        textSize = 11f
+        typeface = ThemeSystem.fontBold(this@MainActivity)
+        background = ThemeSystem.flatBox(this@MainActivity, bg, tokens.border, 7, 2)
+        setPadding(dp(9), dp(3), dp(9), dp(3))
     }
 
     private fun makeLangSelector(
@@ -406,8 +422,7 @@ class MainActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
         }
         val btns = mutableListOf<Pair<String, Button>>()
@@ -417,8 +432,7 @@ class MainActivity : AppCompatActivity() {
                 isAllCaps = false
                 textSize = 12f
                 typeface = ThemeSystem.fontBold(this@MainActivity)
-                minHeight = 0
-                minimumHeight = 0
+                minHeight = 0; minimumHeight = 0
                 setPadding(dp(4), dp(8), dp(4), dp(8))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = if (idx < options.lastIndex) dp(6) else 0
@@ -439,16 +453,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         btns.forEach { (c, b) ->
-            b.setOnClickListener {
-                refresh(c)
-                onSelect(c)
-            }
+            b.setOnClickListener { refresh(c); onSelect(c) }
         }
         refresh(initial)
         return row
     }
 
-    /** Scroll-friendly Neobrutalism multiline transcript box (doesn't fight outer ScrollView) */
     private fun makeTranscriptBox(
         initialText: String,
         hintText: String,
@@ -480,9 +490,7 @@ class MainActivity : AppCompatActivity() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    onChanged(s?.toString().orEmpty())
-                }
+                override fun afterTextChanged(s: Editable?) { onChanged(s?.toString().orEmpty()) }
             })
         }
     }
@@ -502,8 +510,27 @@ class MainActivity : AppCompatActivity() {
         return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
     }
 
+    private fun folderTargetLabel(folderId: String, autoSaveHint: Boolean): String {
+        if (folderId.isBlank()) {
+            return if (autoSaveHint) "📚 پوشه مقصد و کلیدواژه درس: انتخاب نشده (اختیاری)"
+            else "📚 پوشه درس (کلیدواژه خودکار): انتخاب نشده"
+        }
+        val f = LibraryStore.listFolders(this).find { it.id == folderId } ?: return "📚 پوشه مقصد: انتخاب نشده"
+        val hw = if (f.hotwordsExtra.isNotBlank()) " · کلیدواژه فعال" else ""
+        return if (autoSaveHint) "📚 ذخیره خودکار در: ${f.icon} ${f.name}$hw"
+        else "📚 پوشه فعال: ${f.icon} ${f.name}$hw"
+    }
+
+    private fun refreshFolderTargetButtons() {
+        val folders = LibraryStore.listFolders(this)
+        if (liveTargetFolderId.isNotBlank() && folders.none { it.id == liveTargetFolderId }) liveTargetFolderId = ""
+        if (fileTargetFolderId.isNotBlank() && folders.none { it.id == fileTargetFolderId }) fileTargetFolderId = ""
+        liveFolderBtn?.text = folderTargetLabel(liveTargetFolderId, false)
+        fileFolderBtn?.text = folderTargetLabel(fileTargetFolderId, true)
+    }
+
     // =========================================================================
-    // Root Screen Layout (Compact Header w/ Gear + Persistent Frame + Bottom Nav)
+    // Root Screen Layout (Header w/ Gear + Persistent 4-Tab Frame + Bottom Nav)
     // =========================================================================
     private fun buildEntireScreen() {
         window.statusBarColor = tokens.border
@@ -514,8 +541,7 @@ class MainActivity : AppCompatActivity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setBackgroundColor(tokens.bg)
             layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
@@ -541,19 +567,18 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         headerTitleTv = TextView(this).apply {
-            text = if (settingsOpen) "تنظیمات و ظاهر" else "Green Voice"
+            text = if (settingsOpen) "تنظیمات و تم رنگی" else "Green Voice"
             setTextColor(tokens.text)
             textSize = 17.5f
             typeface = ThemeSystem.fontExtraBold(this@MainActivity)
         }
-        val subTitleTv = TextView(this).apply {
-            text = "v4.3 · آفلاین صدا به متن"
+        titleCol.addView(headerTitleTv)
+        titleCol.addView(TextView(this).apply {
+            text = "v4.4 · آفلاین صدا به متن و کتابخانه"
             setTextColor(tokens.muted)
             textSize = 11f
             typeface = ThemeSystem.fontMedium(this@MainActivity)
-        }
-        titleCol.addView(headerTitleTv)
-        titleCol.addView(subTitleTv)
+        })
 
         headerGearBtn = makeNeoButton(
             if (settingsOpen) "بازگشت ✕" else "⚙ تنظیمات",
@@ -569,15 +594,13 @@ class MainActivity : AppCompatActivity() {
         header.addView(headerGearBtn)
         headerWrap.addView(header)
 
-        // First-run Model Unpacking Banner (hidden automatically when ready)
         unpackBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = ThemeSystem.flatBox(this@MainActivity, tokens.accent, tokens.border, 10, 2)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
             visibility = if (modelsBannerText.isNotEmpty()) View.VISIBLE else View.GONE
         }
@@ -591,44 +614,40 @@ class MainActivity : AppCompatActivity() {
         headerWrap.addView(unpackBanner)
         root.addView(headerWrap)
 
-        // Persistent Content Frame (all 3 tabs stay alive — zero data loss on switch!)
+        // Persistent 4-Tab Content Frame
         val contentFrame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
+        libraryController = LibraryUi.LibraryTabController(this, this)
         tabViews[0] = wrapScroll(buildLiveTabView())
         tabViews[1] = wrapScroll(buildFileTabView())
-        tabViews[2] = wrapScroll(buildBubbleTabView())
+        tabViews[2] = wrapScroll(libraryController!!.buildView())
+        tabViews[3] = wrapScroll(buildBubbleTabView())
         settingsView = wrapScroll(buildSettingsView())
 
         tabViews.forEach { v -> if (v != null) contentFrame.addView(v) }
         settingsView?.let { contentFrame.addView(it) }
         root.addView(contentFrame)
 
-        // Bottom Navigation Bar (3 main tabs, easy thumb reach)
+        // Bottom Navigation Bar (4 balanced tabs)
         bottomNavBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(tokens.card)
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+            setPadding(dp(8), dp(8), dp(8), dp(10))
             background = ThemeSystem.flatBox(this@MainActivity, tokens.card, tokens.border, 0, 2)
         }
         navBtns.clear()
-        val tabsMeta = listOf("🎙 استودیو زنده", "📁 فایل و ویدیو", "🟢 دکمه شناور")
+        val tabsMeta = listOf("🎙 زنده", "📁 فایل", "📚 کتابخانه", "🟢 شناور")
         tabsMeta.forEachIndexed { idx, label ->
             val b = Button(this).apply {
                 text = label
                 isAllCaps = false
-                textSize = 12f
+                textSize = 11.5f
                 typeface = ThemeSystem.fontBold(this@MainActivity)
-                minHeight = 0
-                minimumHeight = 0
-                setPadding(dp(4), dp(9), dp(4), dp(9))
+                minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+                setPadding(dp(3), dp(9), dp(3), dp(9))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = if (idx < 2) dp(7) else 0
+                    marginEnd = if (idx < 3) dp(6) else 0
                 }
                 setOnClickListener { showTab(idx) }
             }
@@ -641,24 +660,22 @@ class MainActivity : AppCompatActivity() {
         applyVisibilityState()
     }
 
-    private fun wrapScroll(child: View): ScrollView {
-        return ScrollView(this).apply {
-            isFillViewport = true
-            setPadding(dp(12), dp(6), dp(12), dp(12))
-            clipToPadding = false
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            addView(child)
-        }
+    private fun wrapScroll(child: View): ScrollView = ScrollView(this).apply {
+        isFillViewport = true
+        setPadding(dp(12), dp(6), dp(12), dp(12))
+        clipToPadding = false
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        addView(child)
     }
 
     private fun showTab(idx: Int) {
         activeTab = idx
         settingsOpen = false
         applyVisibilityState()
-        if (idx == 2) refreshBubbleHistoryUi()
+        if (idx == 2) libraryController?.refresh()
+        if (idx == 3) refreshBubbleHistoryUi()
     }
 
     private fun openSettings() {
@@ -715,31 +732,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // TAB 1: Live Studio (Action Bar ABOVE Text + 12-Bar NeoVuMeter + NeoToggleCards)
+    // TAB 1: Live Studio
     // =========================================================================
     private fun buildLiveTabView(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // Controls Card
         val ctrlCard = makeCard()
         ctrlCard.addView(makeTitle("استودیو زنده میکروفون"))
-        ctrlCard.addView(makeSubtitle("ضبط و تبدیل لحظه‌ای ۱۰۰٪ آفلاین؛ مناسب یادداشت صوتی، مصاحبه و جلسه."))
+        ctrlCard.addView(makeSubtitle("ضبط و تبدیل لحظه‌ای ۱۰۰٪ آفلاین؛ مناسب کلاس، مصاحبه و یادداشت صوتی."))
 
         ctrlCard.addView(makeLangSelector(
             listOf("fa" to "فارسی", "en-fa" to "دوزبانه", "en" to "انگلیسی"),
             liveLang
         ) { liveLang = it })
 
+        liveFolderBtn = makeNeoButton(folderTargetLabel(liveTargetFolderId, false), tokens.cardAlt, tokens.text, compact = true) {
+            LibraryUi.showTargetFolderPicker(this, this, liveTargetFolderId) { fid ->
+                liveTargetFolderId = fid
+                refreshFolderTargetButtons()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        ctrlCard.addView(liveFolderBtn)
+
         ctrlCard.addView(NeoToggleCard(
             this, "تشخیص گوینده (CAM++)", "تفکیک خودکار گوینده ۱ و ۲ در مکالمات",
             liveDiarize, tokens
         ) { liveDiarize = it })
-
         ctrlCard.addView(NeoToggleCard(
             this, "پاراگراف‌بندی خودکار", "مرتب‌سازی جملات و نقطه‌گذاری هوشمند",
             livePara, tokens
         ) { livePara = it })
-
         ctrlCard.addView(NeoToggleCard(
             this, "حالت سریع (Beam 1)", "پاسخ‌دهی آنی‌تر با مصرف پردازنده کمتر",
             liveFast, tokens
@@ -775,16 +801,14 @@ class MainActivity : AppCompatActivity() {
             typeface = ThemeSystem.fontBold(this@MainActivity)
         }
         liveVuMeter = NeoVuMeter(this, tokens).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)).apply {
-                topMargin = dp(4)
-            }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)).apply { topMargin = dp(4) }
         }
         meterCard.addView(liveStatusTv)
         meterCard.addView(liveVuMeter)
         ctrlCard.addView(meterCard)
         col.addView(ctrlCard)
 
-        // Output Card (Sticky Action Toolbar ABOVE Transcript!)
+        // Output Card (Sticky Toolbar ABOVE Text)
         val outCard = makeCard()
         val headRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -799,22 +823,34 @@ class MainActivity : AppCompatActivity() {
         headRow.addView(liveCountTv)
         outCard.addView(headRow)
 
-        // Action Bar ABOVE text so buttons never get lost
         val actRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
             }
         }
+        actRow.addView(makeNeoButton("💾 ذخیره", tokens.primary, tokens.primaryInk, compact = true) {
+            val stamp = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date())
+            LibraryUi.showSaveSessionDialog(
+                this, this,
+                defaultTitle = "جلسه زنده $stamp",
+                transcript = liveTranscriptText,
+                srt = "",
+                source = "live",
+                lang = liveLang,
+                durationSec = 0f,
+                preselectedFolderId = liveTargetFolderId
+            )
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(5) } })
+
         actRow.addView(makeNeoButton("کپی", tokens.accent, tokens.accentInk, compact = true) {
             copyToClipboard(liveTranscriptText)
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(5) } })
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(5) } })
+
         actRow.addView(makeNeoButton("اشتراک", tokens.info, Color.parseColor("#0F172A"), compact = true) {
             sharePlainText(liveTranscriptText)
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(5) } })
-        actRow.addView(makeNeoButton("ذخیره TXT", tokens.primary, tokens.primaryInk, compact = true) {
-            saveTextWithChoice(liveTranscriptText, "green-voice-live.txt", "text/plain")
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(5) } })
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply { marginEnd = dp(5) } })
+
         actRow.addView(makeNeoButton("پاک", tokens.danger, Color.parseColor("#111827"), compact = true) {
             liveTranscriptText = ""
             livePartialText = "پاک شد."
@@ -856,7 +892,8 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("gv_prefs", MODE_PRIVATE)
         val beam = if (liveFast) 1 else 4
         val thresh = prefs.getFloat("diarize_threshold", 0.50f)
-        val hotwords = prefs.getString("hotwords", "") ?: ""
+        val globalHw = prefs.getString("hotwords", "") ?: ""
+        val hotwords = LibraryStore.combinedHotwords(this, globalHw, liveTargetFolderId)
 
         liveRunning = true
         liveStopFlag.set(false)
@@ -966,24 +1003,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // TAB 2: File, Video & Telegram Share (2-Stage Striped NeoProgressBar + Instant Cancel + Top Toolbar)
+    // TAB 2: File, Video & Telegram Share
     // =========================================================================
     private fun buildFileTabView(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // Controls Card
         val ctrlCard = makeCard()
         ctrlCard.addView(makeTitle("تبدیل فایل صوتی، ویدیویی و ویس تلگرام"))
         ctrlCard.addView(makeSubtitle("فایل را انتخاب کنید یا مستقیم از تلگرام و واتساپ روی Green Voice به اشتراک (Share) بگذارید."))
 
-        val pickBtn = makeNeoButton("📂 انتخاب فایل صوتی یا ویدیویی", tokens.accent, tokens.accentInk) {
+        ctrlCard.addView(makeNeoButton("📂 انتخاب فایل صوتی یا ویدیویی", tokens.accent, tokens.accentInk) {
             pickFileLauncher.launch(arrayOf("audio/*", "video/*", "application/ogg"))
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
             }
-        }
-        ctrlCard.addView(pickBtn)
+        })
 
         fileNameTv = TextView(this).apply {
             text = if (pickedName.isNotEmpty()) "فایل انتخاب‌شده: $pickedName" else "هنوز فایلی انتخاب نشده است"
@@ -1003,16 +1038,26 @@ class MainActivity : AppCompatActivity() {
             fileLang
         ) { fileLang = it })
 
+        fileFolderBtn = makeNeoButton(folderTargetLabel(fileTargetFolderId, true), tokens.cardAlt, tokens.text, compact = true) {
+            LibraryUi.showTargetFolderPicker(this, this, fileTargetFolderId) { fid ->
+                fileTargetFolderId = fid
+                refreshFolderTargetButtons()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        ctrlCard.addView(fileFolderBtn)
+
         ctrlCard.addView(NeoToggleCard(
             this, "تشخیص گوینده (CAM++)", "مناسب مصاحبه، پادکست و جلسات چندنفره",
             fileDiarize, tokens
         ) { fileDiarize = it })
-
         ctrlCard.addView(NeoToggleCard(
             this, "پاراگراف‌بندی خودکار", "افزودن خودکار پاراگراف و علائم نگارشی",
             filePara, tokens
         ) { filePara = it })
-
         ctrlCard.addView(NeoToggleCard(
             this, "حالت توربو (Beam 1)", "تبدیل سریع‌تر برای فایل‌های چندساعته",
             fileFast, tokens
@@ -1036,7 +1081,6 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(fileCancelBtn)
         ctrlCard.addView(btnRow)
 
-        // Beautiful 2-Stage Neobrutalism Progress Card
         val progCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = ThemeSystem.flatBox(this@MainActivity, tokens.cardAlt, tokens.border, 10, 2)
@@ -1063,9 +1107,7 @@ class MainActivity : AppCompatActivity() {
 
         fileNeoBar = NeoProgressBar(this, tokens).apply {
             setProgressState(fileProgressPct)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)).apply {
-                bottomMargin = dp(6)
-            }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)).apply { bottomMargin = dp(6) }
         }
         progCard.addView(fileNeoBar)
 
@@ -1079,7 +1121,7 @@ class MainActivity : AppCompatActivity() {
         ctrlCard.addView(progCard)
         col.addView(ctrlCard)
 
-        // Output Card (Sticky Action Toolbar ABOVE Transcript!)
+        // Output Card (Sticky Action Bar ABOVE Transcript!)
         val outCard = makeCard()
         val headRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1100,29 +1142,36 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(8)
             }
         }
+        expRow.addView(makeNeoButton("💾 ذخیره", tokens.primary, tokens.primaryInk, compact = true) {
+            val base = pickedName.substringBeforeLast('.').ifBlank { "فایل صوتی" }
+            val srt = NativeEngine.nativeGetFileSrt()
+            LibraryUi.showSaveSessionDialog(
+                this, this,
+                defaultTitle = base,
+                transcript = fileTranscriptText,
+                srt = srt,
+                source = "file",
+                lang = fileLang,
+                durationSec = fileLastDurationSec.toFloat(),
+                preselectedFolderId = fileTargetFolderId
+            )
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(5) } })
+
         expRow.addView(makeNeoButton("کپی", tokens.accent, tokens.accentInk, compact = true) {
             copyToClipboard(fileTranscriptText)
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(5) } })
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = dp(5) } })
 
         expRow.addView(makeNeoButton("اشتراک", tokens.info, Color.parseColor("#0F172A"), compact = true) {
             sharePlainText(fileTranscriptText)
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply { marginEnd = dp(5) } })
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(5) } })
 
-        expRow.addView(makeNeoButton("ذخیره TXT", tokens.primary, tokens.primaryInk, compact = true) {
-            val base = pickedName.substringBeforeLast('.').ifBlank { "green-voice" }
-            saveTextWithChoice(fileTranscriptText, "$base.txt", "text/plain")
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(5) } })
-
-        fileSrtBtn = makeNeoButton("زیرنویس SRT", tokens.cardAlt, tokens.text, compact = true) {
+        fileSrtBtn = makeNeoButton("SRT", tokens.cardAlt, tokens.text, compact = true) {
             val srt = NativeEngine.nativeGetFileSrt()
-            if (srt.isBlank()) {
-                toast("ابتدا یک فایل را تبدیل کنید")
-                return@makeNeoButton
-            }
+            if (srt.isBlank()) { toast("ابتدا یک فایل را تبدیل کنید"); return@makeNeoButton }
             val base = pickedName.substringBeforeLast('.').ifBlank { "green-voice" }
-            saveTextWithChoice(srt, "$base.srt", "application/x-subrip")
+            saveDirectlyToDownloads(srt, "$base.srt", "application/x-subrip")
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
         }
         expRow.addView(fileSrtBtn)
         outCard.addView(expRow)
@@ -1143,13 +1192,15 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("gv_prefs", MODE_PRIVATE)
         val beam = if (fileFast) 1 else 4
         val thresh = prefs.getFloat("diarize_threshold", 0.50f)
-        val hotwords = prefs.getString("hotwords", "") ?: ""
+        val globalHw = prefs.getString("hotwords", "") ?: ""
+        val hotwords = LibraryStore.combinedHotwords(this, globalHw, fileTargetFolderId)
 
         fileStageRunning = true
         fileDecodeCancel.set(false)
         fileTranscriptText = ""
         fileByteOffset = 0
         fileHasSrt = false
+        fileLastDurationSec = 0.0
         fileProgressPct = 0f
         fileStageLabel = "مرحله ۱ از ۲: استخراج صدای فایل..."
         fileMetaStats = "در حال خواندن جریان صوتی با MediaCodec..."
@@ -1168,7 +1219,6 @@ class MainActivity : AppCompatActivity() {
                 val dir = ModelManager.ensureUnpacked(this)
                 NativeEngine.nativeInit(dir.absolutePath)
 
-                // Stage 1: Native Android MediaCodec decoding with live progress + instant cancellation
                 val (file, isRaw) = AudioFileDecoder.prepareForEngine(this, uri, fileDecodeCancel) { pct, decSec, totSec ->
                     handler.post {
                         if (!fileStageRunning) return@post
@@ -1195,7 +1245,6 @@ class MainActivity : AppCompatActivity() {
                     throw CancellationException("متوقف شد")
                 }
 
-                // Stage 2: Pure-Rust offline ASR + CAM++ diarization with Delta streaming
                 handler.post {
                     setButtonActiveStyle(fileStartBtn, false, tokens.primary, tokens.primaryInk, "در حال تبدیل به متن...", "شروع تبدیل فایل")
                     fileStageBadgeTv?.text = "مرحله ۲/۲"
@@ -1270,6 +1319,7 @@ class MainActivity : AppCompatActivity() {
             val delta = st.optString("delta", "")
             val totalLen = st.optInt("total_len", fileByteOffset)
             fileHasSrt = st.optBoolean("has_srt", false)
+            if (durSec > 0.0) fileLastDurationSec = durSec
 
             if (delta.isNotEmpty()) {
                 fileTranscriptText += delta
@@ -1305,7 +1355,22 @@ class MainActivity : AppCompatActivity() {
                 } else if (done) {
                     fileStageBadgeTv?.text = "تکمیل ✓"
                     fileNeoBar?.setProgressState(100f, indeterminate = false, label = "۱۰۰% کامل شد")
-                    toast("تبدیل فایل با موفقیت کامل شد")
+                    // Optional auto-save into target Library folder if user selected one!
+                    if (fileTargetFolderId.isNotBlank() && fileTranscriptText.isNotBlank()) {
+                        val base = pickedName.substringBeforeLast('.').ifBlank { "جلسه صوتی" }
+                        val srt = NativeEngine.nativeGetFileSrt()
+                        LibraryStore.saveSession(
+                            this, fileTargetFolderId, base, fileTranscriptText, srt,
+                            "file", fileLang, fileLastDurationSec.toFloat(), "", ""
+                        ).onSuccess { d ->
+                            onLibraryChanged()
+                            toast("تبدیل کامل و خودکار در «${d.item.folderName}» ذخیره شد")
+                        }.onFailure {
+                            toast("تبدیل فایل با موفقیت کامل شد")
+                        }
+                    } else {
+                        toast("تبدیل فایل با موفقیت کامل شد")
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -1317,7 +1382,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // TAB 3: Floating Bubble & Notification Control
+    // TAB 4: Floating Bubble & Notification Control
     // =========================================================================
     private fun buildBubbleTabView(): View {
         val prefs = getSharedPreferences("gv_prefs", MODE_PRIVATE)
@@ -1386,10 +1451,10 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(8)
             }
         })
+
         card.addView(makeSubtitle("نکته: از نوار ابزار بالای گوشی (Quick Settings) هم می‌توانید کاشی «Green Voice» را اضافه کنید."))
         col.addView(card)
 
-        // Bubble History Card
         val histCard = makeCard()
         val hRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1436,23 +1501,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // SETTINGS SCREEN (Opened from Gear Icon: Light/Dark + 5 Palettes + Save Mode + Hotwords + Models)
+    // SETTINGS SCREEN (Gear Icon)
     // =========================================================================
     private fun buildSettingsView(): View {
         val prefs = getSharedPreferences("gv_prefs", MODE_PRIVATE)
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // 1. Appearance & 5x2 Theme Palettes Card
         val themeCard = makeCard()
         themeCard.addView(makeTitle("ظاهر و پالت رنگی"))
         themeCard.addView(makeSubtitle("حالت روشن یا تاریک و یکی از ۵ پالت رنگی نئوبروتالیسم را انتخاب کنید."))
 
         themeCard.addView(NeoToggleCard(
-            this,
-            "حالت تاریک (Dark Mode)",
-            "کنتراست راحت‌تر در نور کم و شب",
-            prefs.getBoolean("dark_mode", false),
-            tokens
+            this, "حالت تاریک (Dark Mode)", "کنتراست راحت‌تر در نور کم و شب",
+            prefs.getBoolean("dark_mode", false), tokens
         ) { isDark ->
             prefs.edit().putBoolean("dark_mode", isDark).apply()
             reapplyThemePreservingState()
@@ -1485,43 +1546,31 @@ class MainActivity : AppCompatActivity() {
             val dot1 = View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(6) }
                 background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(pal.swatch)
-                    setStroke(dp(2), tokens.border)
+                    shape = GradientDrawable.OVAL; setColor(pal.swatch); setStroke(dp(2), tokens.border)
                 }
             }
             val dot2 = View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(10) }
                 background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(pal.accentSwatch)
-                    setStroke(dp(2), tokens.border)
+                    shape = GradientDrawable.OVAL; setColor(pal.accentSwatch); setStroke(dp(2), tokens.border)
                 }
-            }
-            val nameTv = TextView(this).apply {
-                text = pal.nameFa
-                setTextColor(tokens.text)
-                textSize = 13.5f
-                typeface = ThemeSystem.fontBold(this@MainActivity)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             row.addView(dot1)
             row.addView(dot2)
-            row.addView(nameTv)
-            if (selected) {
-                row.addView(makeBadge("فعال ✓", tokens.primary, tokens.primaryInk))
-            }
+            row.addView(TextView(this).apply {
+                text = pal.nameFa
+                setTextColor(tokens.text); textSize = 13.5f; typeface = ThemeSystem.fontBold(this@MainActivity)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (selected) row.addView(makeBadge("فعال ✓", tokens.primary, tokens.primaryInk))
             palGrid.addView(row)
         }
         themeCard.addView(palGrid)
 
-        // Output Font Size Slider
         val curFont = prefs.getInt("font_size", 15)
         val fontLbl = TextView(this).apply {
             text = "اندازه فونت کادر متن: $curFont"
-            setTextColor(tokens.text)
-            textSize = 13f
-            typeface = ThemeSystem.fontBold(this@MainActivity)
+            setTextColor(tokens.text); textSize = 13f; typeface = ThemeSystem.fontBold(this@MainActivity)
         }
         val fontSeek = SeekBar(this).apply {
             max = 8
@@ -1542,30 +1591,12 @@ class MainActivity : AppCompatActivity() {
         themeCard.addView(fontSeek)
         col.addView(themeCard)
 
-        // 2. Save Location Preference Card
-        val saveCard = makeCard()
-        saveCard.addView(makeTitle("نحوه ذخیره فایل‌های متنی و زیرنویس"))
-        saveCard.addView(makeSubtitle("تعیین کنید موقع زدن دکمه «ذخیره TXT / SRT» محل ذخیره پرسیده شود یا مستقیم ذخیره گردد."))
-        val saveMode = prefs.getString("save_mode", "ask") ?: "ask"
-        saveCard.addView(makeLangSelector(
-            listOf("ask" to "هر بار بپرسد", "downloads" to "سریع در Downloads"),
-            saveMode
-        ) { mode ->
-            prefs.edit().putString("save_mode", mode).apply()
-            toast(if (mode == "ask") "هر بار گزینه انتخاب محل ذخیره نمایش داده می‌شود" else "ذخیره سریع در Downloads/GreenVoice فعال شد")
-        })
-        col.addView(saveCard)
-
-        // 3. Speaker Diarization & Hotwords Card
         val asrCard = makeCard()
-        asrCard.addView(makeTitle("تنظیمات موتور و کلیدواژه‌ها"))
-
+        asrCard.addView(makeTitle("تنظیمات موتور و کلیدواژه‌های عمومی"))
         val threshVal = prefs.getFloat("diarize_threshold", 0.50f)
         val thLbl = TextView(this).apply {
             text = "حساسیت تفکیک گوینده (CAM++): ${String.format(Locale.US, "%.2f", threshVal)}"
-            setTextColor(tokens.text)
-            textSize = 13f
-            typeface = ThemeSystem.fontBold(this@MainActivity)
+            setTextColor(tokens.text); textSize = 13f; typeface = ThemeSystem.fontBold(this@MainActivity)
         }
         val seek = SeekBar(this).apply {
             max = 35
@@ -1584,13 +1615,11 @@ class MainActivity : AppCompatActivity() {
         asrCard.addView(seek)
         asrCard.addView(makeSubtitle("عدد کمتر = ادغام بیشتر گویندگان | عدد بیشتر = جداسازی حساس‌تر"))
 
-        asrCard.addView(makeTitle("کلیدواژه‌های اختصاصی (Hotwords)"))
-        asrCard.addView(makeSubtitle("اسامی خاص یا اصطلاحات فنی را با ویرگول جدا کنید تا دقت تشخیص آن‌ها بالا برود:"))
+        asrCard.addView(makeTitle("کلیدواژه‌های عمومی (Hotwords)"))
+        asrCard.addView(makeSubtitle("در صورت انتخاب پوشه درس، کلیدواژه‌های اختصاصی آن پوشه هم خودکار اضافه می‌شوند:"))
         val hotEt = EditText(this).apply {
             setText(prefs.getString("hotwords", "گرین ویس، تلگرام، Rust"))
-            setTextColor(tokens.text)
-            textSize = 13.5f
-            typeface = ThemeSystem.fontRegular(this@MainActivity)
+            setTextColor(tokens.text); textSize = 13.5f; typeface = ThemeSystem.fontRegular(this@MainActivity)
             background = ThemeSystem.flatBox(this@MainActivity, tokens.inputBg, tokens.border, 9, 2)
             setPadding(dp(10), dp(9), dp(10), dp(9))
         }
@@ -1605,20 +1634,16 @@ class MainActivity : AppCompatActivity() {
         })
         col.addView(asrCard)
 
-        // 4. Bundled Offline Models Status Card
         val mCard = makeCard(alt = true)
         mCard.addView(makeTitle("مدل‌های آفلاین داخلی (All-in-One)"))
         modelsStatusTv = TextView(this).apply {
             text = "در حال بررسی..."
-            setTextColor(tokens.text)
-            textSize = 12.5f
-            typeface = ThemeSystem.fontRegular(this@MainActivity)
+            setTextColor(tokens.text); textSize = 12.5f; typeface = ThemeSystem.fontRegular(this@MainActivity)
             setLineSpacing(dp(3).toFloat(), 1.1f)
         }
         mCard.addView(modelsStatusTv)
         col.addView(mCard)
 
-        // 5. Creator & Telegram GreenTunnel Card
         val cCard = makeCard()
         cCard.addView(makeNeoButton("✈ کانال تلگرام GreenTunnel", Color.parseColor("#229ED9"), Color.WHITE) {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/GreenTunnel")))
@@ -1629,9 +1654,7 @@ class MainActivity : AppCompatActivity() {
         })
         cCard.addView(TextView(this).apply {
             text = "Created by Javad"
-            gravity = Gravity.CENTER
-            setTextColor(tokens.muted)
-            textSize = 12f
+            gravity = Gravity.CENTER; setTextColor(tokens.muted); textSize = 12f
             typeface = ThemeSystem.fontBold(this@MainActivity)
         })
         col.addView(cCard)
@@ -1639,45 +1662,8 @@ class MainActivity : AppCompatActivity() {
         return col
     }
 
-    // =========================================================================
-    // Smart Save (Ask Location / Quick Save to Downloads/GreenVoice) & Share
-    // =========================================================================
-    private fun saveTextWithChoice(content: String, suggestedName: String, mime: String) {
-        if (content.isBlank()) {
-            toast("متنی برای ذخیره وجود ندارد")
-            return
-        }
-        val mode = getSharedPreferences("gv_prefs", MODE_PRIVATE).getString("save_mode", "ask") ?: "ask"
-        if (mode == "downloads" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveDirectlyToDownloads(content, suggestedName, mime)
-            return
-        }
-
-        val options = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            arrayOf(
-                "انتخاب پوشه و نام فایل دلخواه...",
-                "ذخیره سریع در Downloads/GreenVoice"
-            )
-        } else {
-            arrayOf("انتخاب پوشه و نام فایل دلخواه...")
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("محل ذخیره فایل ($suggestedName)")
-            .setItems(options) { _, which ->
-                if (which == 0) {
-                    pendingExportContent = content
-                    pendingExportMime = mime
-                    saveDocLauncher.launch(suggestedName)
-                } else {
-                    saveDirectlyToDownloads(content, suggestedName, mime)
-                }
-            }
-            .setNegativeButton("انصراف", null)
-            .show()
-    }
-
     private fun saveDirectlyToDownloads(content: String, suggestedName: String, mime: String) {
+        if (content.isBlank()) { toast("متنی برای ذخیره وجود ندارد"); return }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             pendingExportContent = content
             saveDocLauncher.launch(suggestedName)
@@ -1706,10 +1692,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sharePlainText(text: String) {
-        if (text.isBlank()) {
-            toast("متنی برای اشتراک‌گذاری وجود ندارد")
-            return
-        }
+        if (text.isBlank()) { toast("متنی برای اشتراک‌گذاری وجود ندارد"); return }
         val i = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
@@ -1718,10 +1701,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun copyToClipboard(text: String) {
-        if (text.isBlank()) {
-            toast("متنی برای کپی وجود ندارد")
-            return
-        }
+        if (text.isBlank()) { toast("متنی برای کپی وجود ندارد"); return }
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Green Voice", text))
         toast("متن در کلیپ‌بورد کپی شد")
