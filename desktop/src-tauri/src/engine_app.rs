@@ -4,6 +4,10 @@ use gv_core::config::AppConfig;
 use gv_core::decode::{self, Resampler};
 use gv_core::diarize::Diarizer;
 use gv_core::engine::{self, ModelPool};
+use gv_core::library::{
+    self, LibraryFolderSummary, LibrarySessionDetail, LibrarySessionView, SaveSessionInput,
+    SearchHit, UpdateSessionInput,
+};
 use gv_core::models;
 use gv_core::themes;
 use gv_core::tinyasr;
@@ -255,6 +259,10 @@ impl AppShared {
         let dir = base.join(sub);
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    pub fn library_root(&self) -> PathBuf {
+        self.output_subdir("library")
     }
 }
 
@@ -682,6 +690,7 @@ pub struct FileJobReq {
     pub save_srt: bool,
     pub diarize: bool,
     pub hotwords: Vec<String>,
+    pub target_folder_id: String,
 }
 
 fn detect_language_file(path: &Path, shared: &AppShared) -> Result<String, String> {
@@ -739,6 +748,7 @@ fn output_path_for(input: &Path, shared: &AppShared, ext: &str) -> PathBuf {
 
 pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared, idx: usize, total: usize) -> Result<(), String> {
     let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("audio");
+    let stem_title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("جلسه").to_string();
     let dur = probe_duration_any(path, shared);
 
     {
@@ -973,19 +983,42 @@ pub fn transcribe_single_file(path: &Path, req: &FileJobReq, shared: &AppShared,
     }
 
     let srt_content = engine::words_to_srt(&all_words);
-    let txt_out = output_path_for(path, shared, "txt");
-    fs::write(&txt_out, &file_text).map_err(|e| format!("خطا در ذخیره فایل: {e}"))?;
-    if req.save_srt {
-        let srt_out = output_path_for(path, shared, "srt");
-        let _ = fs::write(&srt_out, &srt_content);
-    }
+    let final_saved_path = if !req.target_folder_id.trim().is_empty()
+        && !shared.file_cancel.load(Ordering::Relaxed)
+        && !file_text.trim().is_empty()
+    {
+        // Auto-save cleanly into chosen Library course folder
+        let saved = library::save_session(
+            &shared.library_root(),
+            SaveSessionInput {
+                folder_id: req.target_folder_id.clone(),
+                title: stem_title,
+                transcript: file_text.clone(),
+                srt: srt_content.clone(),
+                source: "file".to_string(),
+                lang: lang_code.to_string(),
+                duration_sec: dur.max(tx.position() as f64),
+                tags: Vec::new(),
+                notes: String::new(),
+            },
+        )?;
+        saved.view.txt_path
+    } else {
+        let txt_out = output_path_for(path, shared, "txt");
+        fs::write(&txt_out, &file_text).map_err(|e| format!("خطا در ذخیره فایل: {e}"))?;
+        if req.save_srt {
+            let srt_out = output_path_for(path, shared, "srt");
+            let _ = fs::write(&srt_out, &srt_content);
+        }
+        txt_out.to_string_lossy().to_string()
+    };
 
     let elapsed = started.elapsed().as_secs_f64().max(0.05);
     let mut st = shared.file_state.lock().unwrap();
     st.pos_sec = dur.max(tx.position() as f64);
     st.progress = 100.0;
     st.rtf = st.pos_sec / elapsed;
-    st.saved_path = txt_out.to_string_lossy().to_string();
+    st.saved_path = final_saved_path;
     if !st.srt.is_empty() {
         st.srt.push('\n');
     }
@@ -1035,6 +1068,8 @@ pub struct LiveStartDto {
     pub diarize: bool,
     pub profile: String,
     pub extra_words: String,
+    #[serde(default)]
+    pub target_folder_id: String,
 }
 
 #[derive(Deserialize)]
@@ -1047,19 +1082,186 @@ pub struct FileStartDto {
     pub diarize: bool,
     pub profile: String,
     pub extra_words: String,
+    #[serde(default)]
+    pub target_folder_id: String,
 }
 
-fn merge_hotwords(cfg: &AppConfig, profile: &str, extra: &str) -> Vec<String> {
+#[derive(Deserialize)]
+pub struct FolderUpsertDto {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub hotword_profile: String,
+    #[serde(default)]
+    pub hotwords_extra: String,
+}
+
+fn merge_hotwords(cfg: &AppConfig, shared: &AppShared, profile: &str, extra: &str, folder_id: &str) -> Vec<String> {
     let mut words = cfg.words_for_profile(profile);
-    for w in extra.split([',', '،', '\n']) {
-        let t = w.trim();
-        if !t.is_empty() && !words.iter().any(|x| x == t) {
-            words.push(t.to_string());
+    let mut push_csv = |csv: &str| {
+        for w in csv.split([',', '،', '\n']) {
+            let t = w.trim();
+            if !t.is_empty() && !words.iter().any(|x| x == t) {
+                words.push(t.to_string());
+            }
+        }
+    };
+    push_csv(extra);
+
+    // Automatically apply course folder's linked hotword profile + extra terms
+    if !folder_id.trim().is_empty() {
+        if let Some(f) = library::list_folders(&shared.library_root())
+            .into_iter()
+            .find(|x| x.folder.id == folder_id)
+        {
+            if !f.folder.hotword_profile.is_empty() {
+                for w in cfg.words_for_profile(&f.folder.hotword_profile) {
+                    if !words.iter().any(|x| x == &w) {
+                        words.push(w);
+                    }
+                }
+            }
+            push_csv(&f.folder.hotwords_extra);
         }
     }
     words
 }
 
+// -------- Library IPC Commands --------
+#[tauri::command]
+pub fn lib_list_folders(state: tauri::State<'_, Arc<AppShared>>) -> Vec<LibraryFolderSummary> {
+    library::list_folders(&state.library_root())
+}
+
+#[tauri::command]
+pub fn lib_create_folder(
+    state: tauri::State<'_, Arc<AppShared>>,
+    payload: FolderUpsertDto,
+) -> Result<LibraryFolderSummary, String> {
+    library::create_folder(
+        &state.library_root(),
+        &payload.name,
+        &payload.icon,
+        &payload.color,
+        &payload.hotword_profile,
+        &payload.hotwords_extra,
+    )
+}
+
+#[tauri::command]
+pub fn lib_update_folder(
+    state: tauri::State<'_, Arc<AppShared>>,
+    payload: FolderUpsertDto,
+) -> Result<LibraryFolderSummary, String> {
+    library::update_folder(
+        &state.library_root(),
+        &payload.id,
+        &payload.name,
+        &payload.icon,
+        &payload.color,
+        &payload.hotword_profile,
+        &payload.hotwords_extra,
+    )
+}
+
+#[tauri::command]
+pub fn lib_delete_folder(
+    state: tauri::State<'_, Arc<AppShared>>,
+    id: String,
+    delete_files: bool,
+) -> Result<(), String> {
+    library::delete_folder(&state.library_root(), &id, delete_files)
+}
+
+#[tauri::command]
+pub fn lib_list_sessions(
+    state: tauri::State<'_, Arc<AppShared>>,
+    folder_filter: String,
+) -> Vec<LibrarySessionView> {
+    let opt = if folder_filter == "__all__" {
+        None
+    } else {
+        Some(folder_filter.as_str())
+    };
+    library::list_sessions(&state.library_root(), opt)
+}
+
+#[tauri::command]
+pub fn lib_get_session(
+    state: tauri::State<'_, Arc<AppShared>>,
+    id: String,
+) -> Result<LibrarySessionDetail, String> {
+    library::get_session(&state.library_root(), &id)
+}
+
+#[tauri::command]
+pub fn lib_save_session(
+    state: tauri::State<'_, Arc<AppShared>>,
+    payload: SaveSessionInput,
+) -> Result<LibrarySessionDetail, String> {
+    library::save_session(&state.library_root(), payload)
+}
+
+#[tauri::command]
+pub fn lib_update_session(
+    state: tauri::State<'_, Arc<AppShared>>,
+    payload: UpdateSessionInput,
+) -> Result<LibrarySessionDetail, String> {
+    library::update_session(&state.library_root(), payload)
+}
+
+#[tauri::command]
+pub fn lib_move_session(
+    state: tauri::State<'_, Arc<AppShared>>,
+    id: String,
+    target_folder_id: String,
+) -> Result<LibrarySessionView, String> {
+    library::move_session(&state.library_root(), &id, &target_folder_id)
+}
+
+#[tauri::command]
+pub fn lib_delete_session(
+    state: tauri::State<'_, Arc<AppShared>>,
+    id: String,
+) -> Result<(), String> {
+    library::delete_session(&state.library_root(), &id)
+}
+
+#[tauri::command]
+pub fn lib_rename_speakers(
+    state: tauri::State<'_, Arc<AppShared>>,
+    id: String,
+    mappings: Vec<(String, String)>,
+) -> Result<LibrarySessionDetail, String> {
+    library::rename_speakers(&state.library_root(), &id, &mappings)
+}
+
+#[tauri::command]
+pub fn lib_search(state: tauri::State<'_, Arc<AppShared>>, query: String) -> Vec<SearchHit> {
+    library::search_sessions(&state.library_root(), &query)
+}
+
+#[tauri::command]
+pub fn lib_merge_sessions(
+    state: tauri::State<'_, Arc<AppShared>>,
+    ids: Vec<String>,
+    format: String,
+) -> Result<String, String> {
+    library::merge_sessions(&state.library_root(), &ids, &format)
+}
+
+#[tauri::command]
+pub fn lib_open_root(state: tauri::State<'_, Arc<AppShared>>) {
+    let dir = state.library_root();
+    sys_platform::reveal_in_explorer(&dir.to_string_lossy());
+}
+
+// -------- Core App IPC Commands --------
 #[tauri::command]
 pub fn get_themes() -> serde_json::Value {
     serde_json::to_value(themes::list_palettes()).unwrap_or_else(|_| serde_json::json!([]))
@@ -1225,6 +1427,7 @@ pub fn clear_dictation_log(state: tauri::State<'_, Arc<AppShared>>) {
 #[tauri::command]
 pub fn start_live(state: tauri::State<'_, Arc<AppShared>>, payload: LiveStartDto) -> Result<(), String> {
     let cfg = state.config.lock().unwrap().clone();
+    let hotwords = merge_hotwords(&cfg, &state, &payload.profile, &payload.extra_words, &payload.target_folder_id);
     let req = LiveReq {
         is_dictation: false,
         paste_mode: false,
@@ -1233,7 +1436,7 @@ pub fn start_live(state: tauri::State<'_, Arc<AppShared>>, payload: LiveStartDto
         beam: payload.beam.max(1),
         use_para: payload.para,
         diarize: payload.diarize,
-        hotwords: merge_hotwords(&cfg, &payload.profile, &payload.extra_words),
+        hotwords,
     };
     start_live_session(Arc::clone(&state), req, false)
 }
@@ -1282,6 +1485,7 @@ pub fn start_file_job(state: tauri::State<'_, Arc<AppShared>>, payload: FileStar
     }
     state.file_cancel.store(false, Ordering::Relaxed);
     let cfg = state.config.lock().unwrap().clone();
+    let hotwords = merge_hotwords(&cfg, &state, &payload.profile, &payload.extra_words, &payload.target_folder_id);
     let req = FileJobReq {
         files: payload.files.into_iter().map(PathBuf::from).collect(),
         lang_mode: payload.lang,
@@ -1289,7 +1493,8 @@ pub fn start_file_job(state: tauri::State<'_, Arc<AppShared>>, payload: FileStar
         use_para: payload.para,
         save_srt: payload.srt,
         diarize: payload.diarize,
-        hotwords: merge_hotwords(&cfg, &payload.profile, &payload.extra_words),
+        hotwords,
+        target_folder_id: payload.target_folder_id,
     };
     let sh = Arc::clone(&state);
     thread::spawn(move || {

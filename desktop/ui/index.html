@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Green Voice — استودیو آفلاین صدا به متن</title>
+<title>Green Voice — استودیو آفلاین صدا به متن و کتابخانه</title>
 <style>
   @font-face {
     font-family: 'Vazirmatn';
@@ -45,7 +45,7 @@
   }
 
   .app-shell {
-    max-width: 1360px;
+    max-width: 1420px;
     margin: 0 auto;
     padding: 16px;
     display: grid;
@@ -144,10 +144,12 @@
   .btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
   .btn-primary { background: var(--primary); color: var(--primary-ink); }
   .btn-accent { background: var(--accent); color: var(--accent-ink); }
+  .btn-info { background: var(--info); color: #0F172A; }
   .btn-danger { background: var(--danger); color: #111827; }
   .btn-tg { background: #229ED9; color: #FFFFFF; width: 100%; text-decoration: none; }
   .btn-tg:hover:not(:disabled) { background: #1E8EC4; }
   .btn-sm { padding: 6px 10px; font-size: 12px; box-shadow: 2.5px 2.5px 0 var(--shadow); }
+  .btn-gear-active { background: var(--accent); color: var(--accent-ink); }
 
   .creator-tag {
     text-align: center; font-size: 11px; font-weight: 800;
@@ -169,8 +171,11 @@
   .two-col { display: grid; grid-template-columns: 380px 1fr; gap: 16px; align-items: start; }
   @media (max-width: 1060px) { .two-col { grid-template-columns: 1fr; } }
 
+  .lib-grid { display: grid; grid-template-columns: 360px 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 1120px) { .lib-grid { grid-template-columns: 1fr; } }
+
   .panel { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-  .sec-head { font-size: 12.5px; font-weight: 900; display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; }
+  .sec-head { font-size: 12.5px; font-weight: 900; display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap; }
 
   .seg-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
   .seg-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
@@ -201,7 +206,7 @@
   .switch input:checked + .slider { background: var(--primary); }
   .switch input:checked + .slider:before { transform: translateX(22px); background: var(--primary-ink); }
 
-  input[type="text"], select {
+  input[type="text"], input[type="search"], select {
     width: 100%; padding: 8px 10px; border: 2.5px solid var(--border); border-radius: 8px;
     background: var(--input-bg); color: var(--text); font-family: inherit; font-size: 12.5px; font-weight: 700;
   }
@@ -259,7 +264,7 @@
   .dropzone p { font-size: 11.5px; color: var(--muted); margin-top: 8px; line-height: 1.65; }
   .dropzone.drag-over p { color: var(--accent-ink); font-weight: 800; }
 
-  .list-scroll { display: flex; flex-direction: column; gap: 7px; max-height: 320px; overflow-y: auto; }
+  .list-scroll { display: flex; flex-direction: column; gap: 7px; max-height: 340px; overflow-y: auto; }
   .row-card {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 9px 11px; background: var(--input-bg); border: 2px solid var(--border); border-radius: 9px; font-size: 12.5px;
@@ -267,6 +272,34 @@
   .row-main { flex: 1; min-width: 0; }
   .row-main p { line-height: 1.7; word-break: break-word; }
   .row-meta { font-size: 11px; color: var(--muted); margin-top: 2px; font-weight: 700; }
+
+  /* Library Folders & Sessions Styling */
+  .folder-strip { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .folder-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 7px 11px; border: 2.5px solid var(--border); border-radius: 9px;
+    background: var(--input-bg); color: var(--text);
+    font-family: inherit; font-size: 12px; font-weight: 800;
+    cursor: pointer; box-shadow: 2.5px 2.5px 0 var(--shadow); transition: transform 0.08s;
+  }
+  .folder-pill:hover { transform: translate(-1px, -1px); }
+  .folder-pill.active { color: #FFFFFF; box-shadow: 3.5px 3.5px 0 var(--shadow); }
+  .f-dot { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--border); flex-shrink: 0; }
+
+  .ses-card {
+    padding: 11px 12px; border: 2.5px solid var(--border); border-radius: 10px;
+    background: var(--input-bg); cursor: pointer; transition: all 0.1s;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .ses-card:hover { transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--shadow); }
+  .ses-card.active { background: var(--card-alt); box-shadow: 4px 4px 0 var(--shadow); border-color: var(--primary); }
+  .ses-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .ses-title { font-size: 13.5px; font-weight: 900; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .ses-excerpt { font-size: 12px; color: var(--muted); line-height: 1.65; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .f-badge {
+    font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 6px;
+    border: 2px solid var(--border); color: #FFFFFF; white-space: nowrap;
+  }
 
   .palette-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
   .pal-card {
@@ -281,12 +314,36 @@
   .sw-dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border); }
   .sw-dot.sm { width: 12px; height: 12px; }
 
-  .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .tag-chip {
     display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px;
     border: 2px solid var(--border); border-radius: 7px; background: var(--card-alt); font-size: 12px; font-weight: 800;
   }
   .tag-chip button { border: none; background: transparent; color: var(--danger); font-weight: 900; cursor: pointer; font-size: 14px; }
+
+  /* Neobrutalism Modals */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 900;
+    background: rgba(10, 14, 12, 0.58);
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-box {
+    width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto;
+    padding: 18px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .icon-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+  .icon-opt {
+    width: 38px; height: 38px; font-size: 18px;
+    border: 2px solid var(--border); border-radius: 8px; background: var(--input-bg);
+    cursor: pointer; display: grid; place-items: center;
+  }
+  .icon-opt.active { background: var(--accent); box-shadow: 2.5px 2.5px 0 var(--shadow); }
+  .color-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .color-opt {
+    width: 28px; height: 28px; border-radius: 50%;
+    border: 2.5px solid var(--border); cursor: pointer; transition: transform 0.1s;
+  }
+  .color-opt.active { transform: scale(1.2); box-shadow: 0 0 0 2.5px var(--card), 0 0 0 5px var(--border); }
 
   .toast {
     position: fixed; bottom: 20px; left: 20px; z-index: 999;
@@ -305,7 +362,7 @@
       <img class="brand-logo" src="logo.png" alt="Green Voice Logo">
       <div>
         <h1>Green Voice</h1>
-        <span class="ver">v4.3 · ALL-IN-ONE OFFLINE</span>
+        <span class="ver">v4.4 · ALL-IN-ONE OFFLINE</span>
       </div>
     </div>
 
@@ -320,15 +377,16 @@
       </button>
       <button class="nav-item" data-page="file" onclick="showPage('file')">
         <strong>۳. تبدیل فایل و ویدیو</strong>
-        <small>کشیدن و رها کردن · زیرنویس · تفکیک گوینده</small>
+        <small>Drag &amp; Drop · زیرنویس · تفکیک گوینده</small>
       </button>
-      <button class="nav-item" data-page="settings" onclick="showPage('settings')">
-        <strong>۴. تنظیمات، تم‌ها و آرشیو</strong>
-        <small>۱۰ تم رنگی، کلیدواژه، مدل‌ها و خروجی‌ها</small>
+      <button class="nav-item" data-page="library" onclick="showPage('library')">
+        <strong>۴. کتابخانه و جزوه‌ها (Library)</strong>
+        <small>پوشه درس‌ها، ویرایش، جستجو و ادغام</small>
       </button>
     </nav>
 
     <div class="sidebar-footer">
+      <button class="btn btn-sm" id="navSettingsBtn" onclick="showPage('settings')" style="width:100%;">⚙ تنظیمات، تم‌ها و آرشیو</button>
       <button class="mini-info" id="modelSummaryBox" onclick="openModelsInSettings()">
         در حال بررسی مدل‌های داخلی...
       </button>
@@ -484,7 +542,7 @@
       <div class="page-intro">
         <div>
           <h2>استودیو زنده — ضبط و تبدیل فقط داخل خود برنامه</h2>
-          <p>در این حالت متن <strong>فقط داخل خود برنامه</strong> نوشته می‌شود؛ مناسب کلاس آنلاین، ویدیو و جلسه همراه با تفکیک گوینده.</p>
+          <p>در این حالت متن <strong>فقط داخل خود برنامه</strong> نوشته می‌شود؛ مناسب کلاس آنلاین، ویدیو و جلسه همراه با تفکیک گوینده و ذخیره مستقیم در پوشه درس‌ها.</p>
         </div>
       </div>
 
@@ -508,6 +566,14 @@
             </div>
           </div>
 
+          <div>
+            <div class="sec-head">
+              <span>۳. پوشه درس و کلیدواژه خودکار (اختیاری)</span>
+              <button class="btn btn-sm btn-accent" onclick="openFolderModal(null, 'live')">+ پوشه</button>
+            </div>
+            <select id="liveTargetFolder"></select>
+          </div>
+
           <div class="toggle-row">
             <div>
               <strong>تشخیص گوینده (گوینده ۱ / گوینده ۲)</strong>
@@ -525,11 +591,11 @@
           </div>
 
           <div>
-            <div class="sec-head"><span>پروفایل کلیدواژه‌ها</span></div>
+            <div class="sec-head"><span>پروفایل کلیدواژه اضافه</span></div>
             <select id="liveProfileSelect"></select>
           </div>
           <div>
-            <div class="sec-head"><span>کلیدواژه اضافی (اختیاری)</span></div>
+            <div class="sec-head"><span>کلیدواژه دستی (اختیاری)</span></div>
             <input type="text" id="liveExtraWords" placeholder="مثلاً: دیپ لرنینگ، API (با ویرگول)">
           </div>
 
@@ -556,9 +622,8 @@
           <div class="sec-head" style="margin:0;">
             <span>متن ثبت‌شده</span>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="btn btn-sm" onclick="copyText('liveTranscript')">کپی</button>
-              <button class="btn btn-sm btn-accent" onclick="saveLiveToArchive()">ذخیره در آرشیو</button>
-              <button class="btn btn-sm" onclick="exportTextFile('green-voice-live.txt', document.getElementById('liveTranscript').value)">ذخیره TXT</button>
+              <button class="btn btn-sm btn-primary" onclick="openSaveModalFromLive()">💾 ذخیره در کتابخانه / فایل</button>
+              <button class="btn btn-sm btn-accent" onclick="copyText('liveTranscript')">کپی</button>
               <button class="btn btn-sm btn-danger" onclick="clearLive()">پاک کردن</button>
             </div>
           </div>
@@ -573,7 +638,7 @@
       <div class="page-intro">
         <div>
           <h2>تبدیل فایل صوتی و ویدیویی (پشتیبانی کامل ویس تلگرام و ویدیو)</h2>
-          <p>فایل‌ها را انتخاب کنید یا مستقیم به داخل کادر زیر بکشید و رها کنید (<strong>Drag &amp; Drop</strong>)؛ خروجی TXT و زیرنویس استاندارد RTL (<code>.srt</code>).</p>
+          <p>فایل‌ها را انتخاب کنید یا مستقیم به داخل کادر زیر بکشید (<strong>Drag &amp; Drop</strong>). در صورت انتخاب یک «پوشه درس»، همه فایل‌ها خودکار داخل همان پوشه در کتابخانه ذخیره می‌شوند.</p>
         </div>
       </div>
 
@@ -585,7 +650,7 @@
               <button class="btn btn-accent" onclick="pickNativeFiles()">انتخاب فایل صوتی یا ویدیویی</button>
               <p>یا فایل‌ها را اینجا بکشید و رها کنید (Drag &amp; Drop)<br>MP3 · WAV · OGG/Opus · M4A · AAC · FLAC · MP4 · MKV · MOV</p>
             </div>
-            <div class="list-scroll" id="fileList" style="max-height:140px; margin-top:8px;"></div>
+            <div class="list-scroll" id="fileList" style="max-height:130px; margin-top:8px;"></div>
           </div>
 
           <div>
@@ -596,6 +661,14 @@
               <button class="seg" data-val="en">انگلیسی دقیق<small>en</small></button>
               <button class="seg" data-val="auto">تشخیص خودکار<small>tinylid</small></button>
             </div>
+          </div>
+
+          <div>
+            <div class="sec-head">
+              <span>۳. ذخیره خودکار در پوشه درس (اختیاری)</span>
+              <button class="btn btn-sm btn-accent" onclick="openFolderModal(null, 'file')">+ پوشه</button>
+            </div>
+            <select id="fileTargetFolder"></select>
           </div>
 
           <div class="toggle-row">
@@ -616,11 +689,11 @@
           </div>
 
           <div>
-            <div class="sec-head"><span>پروفایل کلیدواژه</span></div>
+            <div class="sec-head"><span>پروفایل کلیدواژه اضافه</span></div>
             <select id="fileProfileSelect"></select>
           </div>
           <div>
-            <div class="sec-head"><span>کلیدواژه اضافی (اختیاری)</span></div>
+            <div class="sec-head"><span>کلیدواژه دستی (اختیاری)</span></div>
             <input type="text" id="fileExtraWords" placeholder="اصطلاحات خاص این فایل (با ویرگول)">
           </div>
 
@@ -647,20 +720,98 @@
           <div class="sec-head" style="margin:0;">
             <span>متن استخراج‌شده <span class="pill" id="fileWordCount" style="margin-right:6px;">۰ کلمه</span></span>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="btn btn-sm" onclick="copyText('fileTranscript')">کپی</button>
-              <button class="btn btn-sm" onclick="exportTextFile('green-voice.txt', document.getElementById('fileTranscript').value)">TXT</button>
+              <button class="btn btn-sm btn-primary" onclick="openSaveModalFromFile()">💾 ذخیره در کتابخانه / فایل</button>
+              <button class="btn btn-sm btn-accent" onclick="copyText('fileTranscript')">کپی</button>
               <button class="btn btn-sm" id="exportSrtBtn" onclick="exportFileSrt()" disabled>SRT</button>
-              <button class="btn btn-sm btn-accent" id="openSavedBtn" onclick="revealPath(lastSavedPath)" disabled>نمایش فایل</button>
+              <button class="btn btn-sm" id="openSavedBtn" onclick="revealPath(lastSavedPath)" disabled>نمایش فایل</button>
             </div>
           </div>
 
           <textarea class="out-area" id="fileTranscript" oninput="updateCounts()" placeholder="متن فایل صوتی یا ویدیویی به‌صورت زنده اینجا ظاهر می‌شود..."></textarea>
-          <div class="row-meta" id="savedPathLabel">مسیر ذخیره: طبق تنظیمات انتخاب‌شده در بخش تنظیمات</div>
+          <div class="row-meta" id="savedPathLabel">مسیر ذخیره: طبق تنظیمات یا پوشه درس انتخاب‌شده</div>
         </div>
       </div>
     </section>
 
-    <!-- صفحه ۴: تنظیمات، پالت‌های رنگی، مدل‌ها و آرشیو -->
+    <!-- صفحه ۴: کتابخانه و جزوه‌ها (Built-in Course & Notes Library) -->
+    <section class="page hidden" id="page-library">
+      <div class="neo panel" style="gap:11px;">
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <input type="search" id="libSearchInput" style="flex:1; min-width:220px;" placeholder="🔍 جستجوی سراسری آفلاین در عنوان، برچسب‌ها و متن تمام جزوه‌ها..." oninput="onLibSearchInput()">
+          <button class="btn btn-primary btn-sm" onclick="openFolderModal(null, 'library')">+ پوشه درس جدید</button>
+          <button class="btn btn-accent btn-sm" id="libMergeToggleBtn" onclick="toggleLibMergeMode()">📑 ادغام جزوه</button>
+          <button class="btn btn-sm" onclick="invoke('lib_open_root')">📂 باز کردن پوشه روی سیستم</button>
+        </div>
+
+        <div class="folder-strip" id="libFolderStrip"></div>
+
+        <div id="libMergeBar" class="hidden" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; border:2.5px solid var(--border); border-radius:10px; background:var(--card-alt);">
+          <strong id="libMergeCountLabel" style="font-size:12.5px;">جلسات مورد نظر برای ساخت جزوه یکپارچه را تیک بزنید</strong>
+          <div style="display:flex; gap:7px; flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" onclick="exportMergedBooklet('md')">خروجی جزوه Markdown (.md)</button>
+            <button class="btn btn-sm btn-accent" onclick="exportMergedBooklet('txt')">خروجی جزوه متنی (.txt)</button>
+            <button class="btn btn-sm btn-info" onclick="copyMergedBooklet()">کپی یکپارچه</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="lib-grid">
+        <!-- لیست جلسات -->
+        <div class="neo panel" style="gap:10px;">
+          <div class="sec-head" style="margin:0;">
+            <span id="libListHeading">همه جلسات</span>
+            <button class="btn btn-sm hidden" id="libEditFolderBtn" onclick="editActiveLibFolder()">✏️ ویرایش پوشه</button>
+          </div>
+          <div class="list-scroll" id="libSessionList" style="max-height:600px;"></div>
+        </div>
+
+        <!-- خواننده و ویرایشگر داخلی -->
+        <div class="neo panel" id="libEditorPanel">
+          <div id="libEditorEmpty" style="padding:46px 20px; text-align:center; color:var(--muted);">
+            <div style="font-size:34px; margin-bottom:10px;">📚</div>
+            <strong style="color:var(--text); font-size:15px; display:block; margin-bottom:6px;">کتابخانه جزوه‌ها و جلسات شما</strong>
+            <p style="font-size:12.5px; line-height:1.8;">یک جلسه را از لیست انتخاب کنید تا متن و زیرنویس آن را بخوانید، ویرایش کنید، گویندگانش را نام‌گذاری کنید یا به پوشه دیگری منتقل کنید.<br>برای شروع، پس از تبدیل فایل یا استودیو زنده روی دکمه <strong>«💾 ذخیره»</strong> بزنید.</p>
+          </div>
+
+          <div id="libEditorBody" class="hidden" style="display:flex; flex-direction:column; gap:11px;">
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <input type="text" id="edTitle" style="flex:1; min-width:180px; font-size:14.5px; font-weight:900;" placeholder="عنوان جلسه..." oninput="markEditorDirty()">
+              <button class="btn btn-sm" id="edPinBtn" onclick="toggleEditorPin()">📌 پین</button>
+              <select id="edMoveFolder" style="width:auto; min-width:140px;" onchange="moveOpenSession()"></select>
+              <button class="btn btn-sm btn-danger" onclick="deleteOpenSession()">🗑 حذف</button>
+            </div>
+
+            <div class="stats-row" style="color:var(--muted); font-size:11.5px;">
+              <span id="edMetaStats">—</span>
+              <span id="edDirtyHint" class="hidden" style="color:var(--danger);">● تغییرات ذخیره نشده</span>
+            </div>
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <input type="text" id="edTags" placeholder="برچسب‌ها با ویرگول (مثلاً: امتحان، فصل ۳)" oninput="markEditorDirty()">
+              <input type="text" id="edNotes" placeholder="یادداشت یا خلاصه کوتاه..." oninput="markEditorDirty()">
+            </div>
+
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <div style="display:flex; gap:6px; align-items:center;">
+                <button class="btn btn-sm btn-primary" id="edTabTxtBtn" onclick="switchEditorSubtab('txt')">متن جلسه (TXT)</button>
+                <button class="btn btn-sm hidden" id="edTabSrtBtn" onclick="switchEditorSubtab('srt')">زیرنویس (SRT)</button>
+                <button class="btn btn-sm btn-accent hidden" id="edSpeakersBtn" onclick="openSpeakerModal()">👥 نام‌گذاری گویندگان</button>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-sm btn-primary" onclick="saveOpenSession()">💾 ذخیره تغییرات</button>
+                <button class="btn btn-sm" onclick="copyOpenEditor()">کپی</button>
+                <button class="btn btn-sm" onclick="exportOpenEditorFile()">⬇ فایل</button>
+                <button class="btn btn-sm" onclick="revealOpenSessionFile()">📂 پوشه</button>
+              </div>
+            </div>
+
+            <textarea class="out-area" id="edContent" style="min-height:390px;" oninput="onEditorContentInput()"></textarea>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- صفحه ۵: تنظیمات، پالت‌های رنگی، مدل‌ها و آرشیو -->
     <section class="page hidden" id="page-settings">
       <div class="two-col">
         <div class="neo panel">
@@ -689,14 +840,14 @@
 
           <hr style="border:none; border-top:2px solid var(--border);">
 
-          <div class="sec-head"><span>مسیر و سیاست ذخیره خروجی‌ها</span></div>
+          <div class="sec-head"><span>مسیر خروجی‌ها و محل نگهداری کتابخانه</span></div>
           <div style="display:flex; gap:8px;">
             <input type="text" id="cfgOutputDir" readonly style="direction:ltr;">
             <button class="btn btn-accent btn-sm" onclick="pickOutputFolder()">انتخاب پوشه</button>
           </div>
 
           <div>
-            <div class="sec-head"><span>محل ذخیره خروجی فایل‌های صوتی/ویدیویی</span></div>
+            <div class="sec-head"><span>محل ذخیره خروجی عادی فایل‌های صوتی/ویدیویی</span></div>
             <div class="seg-2" id="saveModeGroup">
               <button class="seg" data-val="next_to_file">کنار فایل اصلی</button>
               <button class="seg" data-val="output_dir">پوشه خروجی‌ها</button>
@@ -714,7 +865,7 @@
             <div class="row-meta">عدد کمتر = ادغام بیشتر گویندگان | عدد بیشتر = جداسازی حساس‌تر افراد</div>
           </div>
 
-          <!-- کارت راهنمای دسترسی‌های macOS (فقط روی مک نمایش داده می‌شود) -->
+          <!-- کارت راهنمای دسترسی‌های macOS -->
           <div id="macosPermBox" class="hidden" style="padding:12px; border:2.5px solid var(--border); border-radius:10px; background:var(--card-alt);">
             <div class="sec-head"><span>دسترسی‌های سیستم در macOS</span></div>
             <p class="row-meta" style="margin-bottom:8px;">برای تایپ سراسری در برنامه‌ها و شنود صدای کلاس/ویدیو روی مک، یک‌بار این دسترسی‌ها را به Green Voice بدهید:</p>
@@ -746,7 +897,7 @@
         <div style="display:flex; flex-direction:column; gap:16px;">
           <div class="neo panel">
             <div class="sec-head">
-              <span>آرشیو خروجی‌های اخیر</span>
+              <span>آرشیو فایل‌های اخیر سیستم</span>
               <button class="btn btn-sm" onclick="refreshArchive()">بروزرسانی لیست</button>
             </div>
 
@@ -773,6 +924,119 @@
   </main>
 </div>
 
+<!-- مودال ۱: پاپ‌آپ ذخیره نئوبروتالیسم (کتابخانه + ساخت فوری پوشه + خروجی مستقیم) -->
+<div class="modal-backdrop hidden" id="saveModal" onclick="if(event.target===this)closeModal('saveModal')">
+  <div class="neo modal-box">
+    <div class="sec-head" style="margin:0;">
+      <strong style="font-size:16px;">💾 ذخیره متن و خروجی</strong>
+      <button class="btn btn-sm" onclick="closeModal('saveModal')">✕</button>
+    </div>
+
+    <div>
+      <div class="sec-head"><span>عنوان جلسه یا فایل</span></div>
+      <input type="text" id="smTitle" placeholder="مثلاً: جلسه ۴ - اقتصاد کلان">
+    </div>
+
+    <div>
+      <div class="sec-head">
+        <span>انتخاب پوشه در کتابخانه برنامه (اختیاری)</span>
+        <button class="btn btn-sm btn-accent" onclick="openFolderModal(null, 'saveModal')">+ پوشه جدید</button>
+      </div>
+      <div class="folder-strip" id="smFolderChips"></div>
+    </div>
+
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+      <input type="text" id="smTags" placeholder="برچسب‌ها با ویرگول (امتحان، فصل ۲)">
+      <input type="text" id="smNotes" placeholder="توضیح یا خلاصه کوتاه (اختیاری)">
+    </div>
+
+    <div class="toggle-row hidden" id="smSrtRow">
+      <div>
+        <strong>ذخیره زیرنویس SRT همراه جلسه</strong>
+        <small>فایل زیرنویس نیز در پوشه کتابخانه ذخیره می‌شود</small>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="smIncludeSrt" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <button class="btn btn-primary" style="width:100%;" onclick="confirmSaveToLibrary()">📚 ذخیره در کتابخانه برنامه</button>
+
+    <div style="border-top:2px solid var(--border); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
+      <span class="row-meta">یا ذخیره به‌عنوان فایل مستقل روی سیستم (بدون اضافه شدن به کتابخانه):</span>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-sm" style="flex:1;" onclick="confirmSaveExternal('txt')">📂 ذخیره فایل TXT در مسیر دلخواه</button>
+        <button class="btn btn-sm hidden" id="smExtSrtBtn" style="flex:1;" onclick="confirmSaveExternal('srt')">📂 ذخیره فایل SRT در مسیر دلخواه</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- مودال ۲: ساخت / ویرایش / حذف ایمن پوشه -->
+<div class="modal-backdrop hidden" id="folderModal" onclick="if(event.target===this)closeModal('folderModal')">
+  <div class="neo modal-box">
+    <div class="sec-head" style="margin:0;">
+      <strong id="fmHeading" style="font-size:16px;">ساخت پوشه درس جدید</strong>
+      <button class="btn btn-sm" onclick="closeModal('folderModal')">✕</button>
+    </div>
+
+    <div>
+      <div class="sec-head"><span>نام درس یا پروژه</span></div>
+      <input type="text" id="fmName" placeholder="مثلاً: اقتصاد کلان، جلسات تیم، پایان‌نامه">
+    </div>
+
+    <div>
+      <div class="sec-head"><span>آیکون پوشه</span></div>
+      <div class="icon-picker" id="fmIconPicker"></div>
+    </div>
+
+    <div>
+      <div class="sec-head"><span>رنگ پوشه</span></div>
+      <div class="color-picker" id="fmColorPicker"></div>
+    </div>
+
+    <div>
+      <div class="sec-head"><span>اتصال به پروفایل کلیدواژه (اختیاری)</span></div>
+      <select id="fmHotwordProfile"></select>
+    </div>
+
+    <div>
+      <div class="sec-head"><span>کلیدواژه‌های تخصصی این درس (با ویرگول)</span></div>
+      <input type="text" id="fmHotwordsExtra" placeholder="مثلاً: کینز، تورم، سیاست پولی، GDP">
+    </div>
+
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-primary" style="flex:1;" onclick="submitFolderModal()">ذخیره پوشه</button>
+      <button class="btn" onclick="closeModal('folderModal')">انصراف</button>
+    </div>
+
+    <div id="fmDeleteSection" class="hidden" style="border-top:2px solid var(--border); padding-top:10px; display:flex; flex-direction:column; gap:7px;">
+      <span class="row-meta" style="color:var(--danger);">حذف پوشه:</span>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-sm btn-accent" style="flex:1;" onclick="deleteFolderFromModal(false)">حذف پوشه (انتقال جلسات به عمومی)</button>
+        <button class="btn btn-sm btn-danger" style="flex:1;" onclick="deleteFolderFromModal(true)">حذف کامل پوشه و فایل‌ها</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- مودال ۳: نام‌گذاری یک‌کلیکی گویندگان -->
+<div class="modal-backdrop hidden" id="speakerModal" onclick="if(event.target===this)closeModal('speakerModal')">
+  <div class="neo modal-box" style="max-width:460px;">
+    <div class="sec-head" style="margin:0;">
+      <strong style="font-size:15.5px;">👥 نام‌گذاری یک‌کلیکی گویندگان</strong>
+      <button class="btn btn-sm" onclick="closeModal('speakerModal')">✕</button>
+    </div>
+    <p class="row-meta">نام واقعی هر گوینده را بنویسید (مثلاً: استاد، دانشجو) تا در کل متن و زیرنویس SRT یک‌جا جایگزین شود:</p>
+    <div id="speakerRows" style="display:flex; flex-direction:column; gap:8px;"></div>
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-primary" style="flex:1;" onclick="applySpeakerRename()">اعمال روی کل جلسه</button>
+      <button class="btn" onclick="closeModal('speakerModal')">لغو</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -785,25 +1049,52 @@
   let selectedFiles = [];
   let liveOffset = 0, fileOffset = 0;
   let lastSavedPath = '';
+  let lastFileDurSec = 0;
   let archiveItems = [], archiveFilter = 'all';
 
+  // Library state
+  let libFolders = [];
+  let libSessions = [];
+  let libFilter = '__all__';
+  let libSearchQuery = '';
+  let libMergeMode = false;
+  let libMergeIds = new Set();
+  let openDetail = null;
+  let edSubtab = 'txt';
+  let edDraftTxt = '', edDraftSrt = '', edPinned = false, edDirty = false;
+
+  // Modals state
+  let saveCtx = null;
+  let fmEditId = null, fmReturnTarget = 'library', fmIcon = '📚', fmColor = '#22C55E';
+
+  const FOLDER_ICONS = ['📚','🎓','💼','🎙','🎧','📝','💻','🔬','⚖️','💡','🕌','📁'];
+  const FOLDER_COLORS = ['#22C55E','#D95D39','#2563EB','#F59E0B','#7C3AED','#EC4899','#0EA5E9','#14B8A6'];
   const MEDIA_EXTS = new Set(['mp3','wav','ogg','opus','m4a','aac','flac','mp4','mkv','webm','mov','avi','wma','3gp']);
 
   function toast(msg) {
     const el = document.getElementById('toast');
     el.textContent = msg;
     el.classList.add('show');
-    setTimeout(() => el.classList.remove('show'), 1900);
+    setTimeout(() => el.classList.remove('show'), 2100);
   }
 
+  function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !recordingHk) {
+      ['saveModal', 'folderModal', 'speakerModal'].forEach(closeModal);
+    }
+  });
+
   function showPage(name) {
-    ['dictation', 'live', 'file', 'settings'].forEach(p => {
+    ['dictation', 'live', 'file', 'library', 'settings'].forEach(p => {
       document.getElementById('page-' + p).classList.toggle('hidden', p !== name);
     });
     document.querySelectorAll('.nav-item').forEach(b => {
       b.classList.toggle('active', b.dataset.page === name);
     });
+    document.getElementById('navSettingsBtn').classList.toggle('btn-gear-active', name === 'settings');
     if (name === 'dictation') refreshDictationLog();
+    if (name === 'library') refreshLibrary();
     if (name === 'settings') { refreshArchive(); refreshModels(); }
   }
 
@@ -898,10 +1189,7 @@
   }
   function bindSeg(groupId, cb) {
     document.querySelectorAll('#' + groupId + ' .seg').forEach(b => {
-      b.onclick = () => {
-        setSegActive(groupId, b.dataset.val);
-        cb(b.dataset.val);
-      };
+      b.onclick = () => { setSegActive(groupId, b.dataset.val); cb(b.dataset.val); };
     });
   }
 
@@ -919,18 +1207,26 @@
     const words = t.split(/\s+/).length;
     return `${words} کلمه · ${t.length} حرف`;
   }
+  function readingMins(wc) {
+    const m = Math.max(1, Math.ceil((wc || 0) / 180));
+    return `~${m} دقیقه مطالعه`;
+  }
+  function fmtEpoch(sec) {
+    if (!sec) return '';
+    const d = new Date(sec * 1000);
+    return d.toLocaleDateString('fa-IR') + ' ' + d.toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' });
+  }
   function updateCounts() {
-    const l = document.getElementById('liveTranscript')?.value || '';
-    const f = document.getElementById('fileTranscript')?.value || '';
-    document.getElementById('liveWordCount').textContent = fmtWords(l);
-    document.getElementById('fileWordCount').textContent = fmtWords(f);
+    document.getElementById('liveWordCount').textContent = fmtWords(document.getElementById('liveTranscript')?.value);
+    document.getElementById('fileWordCount').textContent = fmtWords(document.getElementById('fileTranscript')?.value);
   }
 
   function populateProfileSelects() {
     if (!appCfg) return;
     const profiles = appCfg.hotword_profiles || [];
-    ['cfgDictProfile', 'liveProfileSelect', 'fileProfileSelect'].forEach(id => {
+    ['cfgDictProfile', 'liveProfileSelect', 'fileProfileSelect', 'fmHotwordProfile'].forEach(id => {
       const sel = document.getElementById(id);
+      if (!sel) return;
       const prev = id === 'cfgDictProfile' ? appCfg.dictation_hotword_profile : sel.value;
       sel.innerHTML = '<option value="">بدون پروفایل</option>';
       profiles.forEach(p => {
@@ -953,6 +1249,37 @@
     });
     if (profiles.some(p => p.name === prevEdit)) editSel.value = prevEdit;
     renderSelectedProfileWords();
+  }
+
+  function populateFolderSelects() {
+    ['liveTargetFolder', 'fileTargetFolder'].forEach(id => {
+      const sel = document.getElementById(id);
+      if (!sel) return;
+      const prev = sel.value;
+      sel.innerHTML = id === 'fileTargetFolder'
+        ? '<option value="">بدون پوشه (ذخیره عادی طبق تنظیمات)</option>'
+        : '<option value="">بدون پوشه درس (کلیدواژه عمومی)</option>';
+      libFolders.forEach(f => {
+        const opt = document.createElement('option');
+        opt.value = f.id;
+        const hwTag = (f.hotwords_extra || f.hotword_profile) ? ' · کلیدواژه فعال' : '';
+        opt.textContent = `${f.icon} ${f.name} (${f.session_count})${hwTag}`;
+        sel.appendChild(opt);
+      });
+      if (libFolders.some(f => f.id === prev)) sel.value = prev;
+    });
+
+    const moveSel = document.getElementById('edMoveFolder');
+    if (moveSel) {
+      moveSel.innerHTML = '<option value="">📥 عمومی (بدون پوشه)</option>';
+      libFolders.forEach(f => {
+        const opt = document.createElement('option');
+        opt.value = f.id;
+        opt.textContent = `${f.icon} ${f.name}`;
+        moveSel.appendChild(opt);
+      });
+      if (openDetail) moveSel.value = openDetail.folder_id || '';
+    }
   }
 
   function renderSelectedProfileWords() {
@@ -1021,11 +1348,557 @@
     populateProfileSelects();
   }
 
-  async function initApp() {
+  // =========================================================================
+  // Built-in Library Tab, Modals, Editor, Speaker Renamer & Merge Booklet
+  // =========================================================================
+  async function refreshLibrary() {
     try {
-      palettes = await invoke('get_themes');
-    } catch (_) { palettes = []; }
+      libFolders = await invoke('lib_list_folders');
+      if (libFilter !== '__all__' && libFilter !== '' && !libFolders.some(f => f.id === libFilter)) {
+        libFilter = '__all__';
+      }
+      populateFolderSelects();
+      renderLibFolderStrip();
+      await loadLibSessions();
+    } catch (e) { console.error(e); }
+  }
 
+  function renderLibFolderStrip() {
+    const strip = document.getElementById('libFolderStrip');
+    strip.innerHTML = '';
+
+    const addPill = (id, label, color, countTxt) => {
+      const active = libFilter === id && !libSearchQuery;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'folder-pill' + (active ? ' active' : '');
+      if (active) b.style.background = color;
+      b.innerHTML = (!active && id !== '__all__' ? `<span class="f-dot" style="background:${color}"></span>` : '')
+        + `<span>${escHtml(label)}${countTxt !== null ? ` (${countTxt})` : ''}</span>`;
+      b.onclick = () => {
+        libSearchQuery = '';
+        document.getElementById('libSearchInput').value = '';
+        libFilter = id;
+        renderLibFolderStrip();
+        loadLibSessions();
+      };
+      strip.appendChild(b);
+    };
+
+    addPill('__all__', 'همه جزوه‌ها', '#111827', null);
+    addPill('', '📥 عمومی', '#6B7280', null);
+    libFolders.forEach(f => addPill(f.id, `${f.icon} ${f.name}`, f.color || '#22C55E', f.session_count));
+
+    const editBtn = document.getElementById('libEditFolderBtn');
+    const activeF = libFolders.find(f => f.id === libFilter);
+    editBtn.classList.toggle('hidden', !activeF || !!libSearchQuery);
+  }
+
+  let searchDebounce = null;
+  function onLibSearchInput() {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      libSearchQuery = document.getElementById('libSearchInput').value.trim();
+      renderLibFolderStrip();
+      loadLibSessions();
+    }, 180);
+  }
+
+  async function loadLibSessions() {
+    const listBox = document.getElementById('libSessionList');
+    const head = document.getElementById('libListHeading');
+    listBox.innerHTML = '';
+
+    if (libSearchQuery) {
+      const hits = await invoke('lib_search', { query: libSearchQuery });
+      head.textContent = `نتایج جستجو (${hits.length})`;
+      if (!hits.length) {
+        listBox.innerHTML = `<div class="row-meta" style="padding:18px;text-align:center;">موردی برای «${escHtml(libSearchQuery)}» پیدا نشد.</div>`;
+        return;
+      }
+      hits.forEach(h => listBox.appendChild(buildSessionCardEl(h.session, h.snippet)));
+      return;
+    }
+
+    libSessions = await invoke('lib_list_sessions', { folderFilter: libFilter });
+    const activeF = libFolders.find(f => f.id === libFilter);
+    head.textContent = libFilter === '__all__'
+      ? `همه جلسات (${libSessions.length})`
+      : (libFilter === '' ? `عمومی (${libSessions.length})` : `${activeF?.icon || ''} ${activeF?.name || ''} (${libSessions.length})`);
+
+    if (!libSessions.length) {
+      listBox.innerHTML = '<div class="row-meta" style="padding:18px;text-align:center;line-height:1.8;">هنوز جلسه‌ای در این بخش ذخیره نشده است.<br>از تب «استودیو زنده» یا «تبدیل فایل» دکمه ذخیره را بزنید.</div>';
+      return;
+    }
+    libSessions.forEach(s => listBox.appendChild(buildSessionCardEl(s, s.excerpt)));
+  }
+
+  function buildSessionCardEl(s, snippet) {
+    const div = document.createElement('div');
+    const isActive = openDetail && openDetail.id === s.id;
+    const isMerged = libMergeIds.has(s.id);
+    div.className = 'ses-card' + ((libMergeMode ? isMerged : isActive) ? ' active' : '');
+
+    const checkHtml = libMergeMode
+      ? `<span class="pill" style="background:${isMerged ? 'var(--primary)' : 'var(--card)'};color:${isMerged ? 'var(--primary-ink)' : 'var(--text)'};">${isMerged ? '✓' : ' '}</span>`
+      : '';
+    const srtHtml = s.has_srt ? `<span class="pill" style="background:var(--accent);color:var(--accent-ink);padding:1px 6px;font-size:10px;">SRT</span>` : '';
+    const tagsHtml = (s.tags && s.tags.length) ? ' · #' + s.tags.slice(0, 3).join(' #') : '';
+
+    div.innerHTML = `
+      <div class="ses-card-head">
+        ${checkHtml}
+        <span class="ses-title">${s.pinned ? '📌 ' : ''}${escHtml(s.title)}</span>
+        ${srtHtml}
+        <span class="f-badge" style="background:${escHtml(s.folder_color || '#6B7280')}">${escHtml(s.folder_icon)} ${escHtml(s.folder_name)}</span>
+      </div>
+      ${snippet ? `<div class="ses-excerpt">${escHtml(snippet)}</div>` : ''}
+      <div class="row-meta">${s.word_count} کلمه · ${readingMins(s.word_count)} · ${fmtEpoch(s.updated_at)}${escHtml(tagsHtml)}</div>
+    `;
+    div.onclick = () => {
+      if (libMergeMode) {
+        if (libMergeIds.has(s.id)) libMergeIds.delete(s.id); else libMergeIds.add(s.id);
+        updateMergeBar();
+        loadLibSessions();
+      } else {
+        openSessionInEditor(s.id);
+      }
+    };
+    return div;
+  }
+
+  function toggleLibMergeMode() {
+    libMergeMode = !libMergeMode;
+    libMergeIds.clear();
+    updateMergeBar();
+    loadLibSessions();
+  }
+
+  function updateMergeBar() {
+    const bar = document.getElementById('libMergeBar');
+    const btn = document.getElementById('libMergeToggleBtn');
+    bar.classList.toggle('hidden', !libMergeMode);
+    btn.textContent = libMergeMode ? 'لغو حالت ادغام' : '📑 ادغام جزوه';
+    document.getElementById('libMergeCountLabel').textContent = libMergeIds.size
+      ? `${libMergeIds.size} جلسه برای ساخت جزوه یکپارچه انتخاب شده`
+      : 'جلسات مورد نظر برای ساخت جزوه یکپارچه را کلیک کنید';
+  }
+
+  async function exportMergedBooklet(format) {
+    if (!libMergeIds.size) { toast('حداقل یک جلسه انتخاب کنید'); return; }
+    try {
+      const merged = await invoke('lib_merge_sessions', { ids: Array.from(libMergeIds), format });
+      const ext = format === 'md' ? 'md' : 'txt';
+      await exportTextFile(`green-voice-booklet.${ext}`, merged);
+      libMergeMode = false;
+      libMergeIds.clear();
+      updateMergeBar();
+      loadLibSessions();
+    } catch (e) { alert(e); }
+  }
+
+  async function copyMergedBooklet() {
+    if (!libMergeIds.size) { toast('حداقل یک جلسه انتخاب کنید'); return; }
+    try {
+      const merged = await invoke('lib_merge_sessions', { ids: Array.from(libMergeIds), format: 'txt' });
+      navigator.clipboard.writeText(merged);
+      toast('جزوه یکپارچه در کلیپ‌بورد کپی شد');
+    } catch (e) { alert(e); }
+  }
+
+  async function openSessionInEditor(id) {
+    try {
+      const d = await invoke('lib_get_session', { id });
+      openDetail = d;
+      edSubtab = 'txt';
+      edDraftTxt = d.transcript || '';
+      edDraftSrt = d.srt || '';
+      edPinned = !!d.pinned;
+      edDirty = false;
+
+      document.getElementById('libEditorEmpty').classList.add('hidden');
+      document.getElementById('libEditorBody').classList.remove('hidden');
+      document.getElementById('edTitle').value = d.title || '';
+      document.getElementById('edTags').value = (d.tags || []).join('، ');
+      document.getElementById('edNotes').value = d.notes || '';
+      document.getElementById('edContent').value = edDraftTxt;
+      document.getElementById('edDirtyHint').classList.add('hidden');
+
+      populateFolderSelects();
+      syncEditorButtons();
+      updateEditorStats();
+      loadLibSessions();
+    } catch (e) { alert(e); }
+  }
+
+  function syncEditorButtons() {
+    if (!openDetail) return;
+    const pinBtn = document.getElementById('edPinBtn');
+    pinBtn.className = 'btn btn-sm' + (edPinned ? ' btn-accent' : '');
+    pinBtn.textContent = edPinned ? '📌 پین‌شده' : 'پین';
+
+    document.getElementById('edTabTxtBtn').className = 'btn btn-sm' + (edSubtab === 'txt' ? ' btn-primary' : '');
+    const srtBtn = document.getElementById('edTabSrtBtn');
+    srtBtn.className = 'btn btn-sm' + (edSubtab === 'srt' ? ' btn-primary' : '');
+    srtBtn.classList.toggle('hidden', !edDraftSrt.trim());
+
+    const spkBtn = document.getElementById('edSpeakersBtn');
+    spkBtn.classList.toggle('hidden', !(openDetail.speakers && openDetail.speakers.length));
+  }
+
+  function updateEditorStats() {
+    if (!openDetail) return;
+    const wc = (edDraftTxt.trim() ? edDraftTxt.trim().split(/\s+/).length : 0);
+    document.getElementById('edMetaStats').textContent =
+      `${wc} کلمه · ${readingMins(wc)} · ${openDetail.folder_icon} ${openDetail.folder_name} · ${fmtEpoch(openDetail.updated_at)}`;
+  }
+
+  function markEditorDirty() {
+    edDirty = true;
+    document.getElementById('edDirtyHint').classList.remove('hidden');
+  }
+
+  function onEditorContentInput() {
+    const val = document.getElementById('edContent').value;
+    if (edSubtab === 'srt') edDraftSrt = val; else edDraftTxt = val;
+    markEditorDirty();
+    updateEditorStats();
+  }
+
+  function switchEditorSubtab(tab) {
+    if (tab === edSubtab) return;
+    if (edSubtab === 'srt') edDraftSrt = document.getElementById('edContent').value;
+    else edDraftTxt = document.getElementById('edContent').value;
+    edSubtab = tab;
+    document.getElementById('edContent').value = edSubtab === 'srt' ? edDraftSrt : edDraftTxt;
+    syncEditorButtons();
+  }
+
+  function toggleEditorPin() {
+    edPinned = !edPinned;
+    markEditorDirty();
+    syncEditorButtons();
+  }
+
+  async function saveOpenSession() {
+    if (!openDetail) return;
+    if (edSubtab === 'srt') edDraftSrt = document.getElementById('edContent').value;
+    else edDraftTxt = document.getElementById('edContent').value;
+    const tags = document.getElementById('edTags').value.split(/[,،\n]/).map(s => s.trim()).filter(Boolean);
+    try {
+      const updated = await invoke('lib_update_session', {
+        payload: {
+          id: openDetail.id,
+          title: document.getElementById('edTitle').value.trim(),
+          transcript: edDraftTxt,
+          srt: (edDraftSrt.trim() || openDetail.has_srt) ? edDraftSrt : null,
+          tags,
+          notes: document.getElementById('edNotes').value.trim(),
+          pinned: edPinned
+        }
+      });
+      openDetail = updated;
+      edDraftTxt = updated.transcript;
+      edDraftSrt = updated.srt;
+      edDirty = false;
+      document.getElementById('edDirtyHint').classList.add('hidden');
+      syncEditorButtons();
+      updateEditorStats();
+      await refreshLibrary();
+      toast('تغییرات جلسه ذخیره شد');
+    } catch (e) { alert(e); }
+  }
+
+  async function moveOpenSession() {
+    if (!openDetail) return;
+    const target = document.getElementById('edMoveFolder').value;
+    try {
+      const view = await invoke('lib_move_session', { id: openDetail.id, targetFolderId: target });
+      openDetail.folder_id = view.folder_id;
+      openDetail.folder_name = view.folder_name;
+      openDetail.folder_icon = view.folder_icon;
+      openDetail.folder_color = view.folder_color;
+      openDetail.txt_path = view.txt_path;
+      openDetail.srt_path = view.srt_path;
+      updateEditorStats();
+      await refreshLibrary();
+      toast(`به «${view.folder_name}» منتقل شد`);
+    } catch (e) { alert(e); }
+  }
+
+  async function deleteOpenSession() {
+    if (!openDetail) return;
+    if (!confirm(`آیا از حذف جلسه «${openDetail.title}» مطمئن هستید؟`)) return;
+    try {
+      await invoke('lib_delete_session', { id: openDetail.id });
+      openDetail = null;
+      document.getElementById('libEditorBody').classList.add('hidden');
+      document.getElementById('libEditorEmpty').classList.remove('hidden');
+      await refreshLibrary();
+      toast('جلسه حذف شد');
+    } catch (e) { alert(e); }
+  }
+
+  function copyOpenEditor() {
+    const val = document.getElementById('edContent').value;
+    if (!val) return;
+    navigator.clipboard.writeText(val);
+    toast('متن کپی شد');
+  }
+  async function exportOpenEditorFile() {
+    if (!openDetail) return;
+    const ext = edSubtab === 'srt' ? 'srt' : 'txt';
+    const content = document.getElementById('edContent').value;
+    await exportTextFile(`${openDetail.title || 'session'}.${ext}`, content);
+  }
+  function revealOpenSessionFile() {
+    if (!openDetail) return;
+    const p = (edSubtab === 'srt' && openDetail.srt_path) ? openDetail.srt_path : openDetail.txt_path;
+    revealPath(p);
+  }
+
+  // ===== Speaker Rename Modal =====
+  function openSpeakerModal() {
+    if (!openDetail || !openDetail.speakers || !openDetail.speakers.length) return;
+    const box = document.getElementById('speakerRows');
+    box.innerHTML = '';
+    openDetail.speakers.forEach(spk => {
+      const row = document.createElement('div');
+      row.style.display = 'flex'; row.style.gap = '8px'; row.style.alignItems = 'center';
+      row.innerHTML = `<span class="pill" style="min-width:92px;text-align:center;">${escHtml(spk)}</span>`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.value = spk;
+      inp.dataset.old = spk;
+      inp.placeholder = `نام جدید برای ${spk}...`;
+      row.appendChild(inp);
+      box.appendChild(row);
+    });
+    document.getElementById('speakerModal').classList.remove('hidden');
+  }
+
+  async function applySpeakerRename() {
+    if (!openDetail) return;
+    const inputs = Array.from(document.querySelectorAll('#speakerRows input'));
+    const mappings = inputs.map(i => [i.dataset.old, i.value.trim()]);
+    try {
+      const updated = await invoke('lib_rename_speakers', { id: openDetail.id, mappings });
+      openDetail = updated;
+      edDraftTxt = updated.transcript;
+      edDraftSrt = updated.srt;
+      document.getElementById('edContent').value = edSubtab === 'srt' ? edDraftSrt : edDraftTxt;
+      edDirty = false;
+      document.getElementById('edDirtyHint').classList.add('hidden');
+      syncEditorButtons();
+      closeModal('speakerModal');
+      await refreshLibrary();
+      toast('نام گویندگان در کل متن و زیرنویس به‌روزرسانی شد');
+    } catch (e) { alert(e); }
+  }
+
+  // ===== Folder Create / Edit Modal =====
+  function editActiveLibFolder() {
+    const f = libFolders.find(x => x.id === libFilter);
+    if (f) openFolderModal(f, 'library');
+  }
+
+  function openFolderModal(existing, returnTarget) {
+    fmEditId = existing ? existing.id : null;
+    fmReturnTarget = returnTarget || 'library';
+    fmIcon = existing ? existing.icon : '📚';
+    fmColor = existing ? existing.color : '#22C55E';
+
+    document.getElementById('fmHeading').textContent = existing ? `ویرایش پوشه «${existing.name}»` : 'ساخت پوشه درس جدید';
+    document.getElementById('fmName').value = existing ? existing.name : '';
+    populateProfileSelects();
+    document.getElementById('fmHotwordProfile').value = existing ? (existing.hotword_profile || '') : '';
+    document.getElementById('fmHotwordsExtra').value = existing ? (existing.hotwords_extra || '') : '';
+    document.getElementById('fmDeleteSection').classList.toggle('hidden', !existing);
+
+    renderFolderPickers();
+    document.getElementById('folderModal').classList.remove('hidden');
+    setTimeout(() => document.getElementById('fmName').focus(), 40);
+  }
+
+  function renderFolderPickers() {
+    const ip = document.getElementById('fmIconPicker');
+    ip.innerHTML = '';
+    FOLDER_ICONS.forEach(ic => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'icon-opt' + (ic === fmIcon ? ' active' : '');
+      b.textContent = ic;
+      b.onclick = () => { fmIcon = ic; renderFolderPickers(); };
+      ip.appendChild(b);
+    });
+
+    const cp = document.getElementById('fmColorPicker');
+    cp.innerHTML = '';
+    FOLDER_COLORS.forEach(col => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'color-opt' + (col.toLowerCase() === fmColor.toLowerCase() ? ' active' : '');
+      b.style.background = col;
+      b.onclick = () => { fmColor = col; renderFolderPickers(); };
+      cp.appendChild(b);
+    });
+  }
+
+  async function submitFolderModal() {
+    const name = document.getElementById('fmName').value.trim();
+    if (!name) { toast('نام پوشه را وارد کنید'); return; }
+    const payload = {
+      id: fmEditId || '',
+      name,
+      icon: fmIcon,
+      color: fmColor,
+      hotword_profile: document.getElementById('fmHotwordProfile').value,
+      hotwords_extra: document.getElementById('fmHotwordsExtra').value.trim()
+    };
+    try {
+      const saved = fmEditId
+        ? await invoke('lib_update_folder', { payload })
+        : await invoke('lib_create_folder', { payload });
+      closeModal('folderModal');
+      await refreshLibrary();
+      if (fmReturnTarget === 'live') {
+        document.getElementById('liveTargetFolder').value = saved.id;
+      } else if (fmReturnTarget === 'file') {
+        document.getElementById('fileTargetFolder').value = saved.id;
+      } else if (fmReturnTarget === 'saveModal' && saveCtx) {
+        saveCtx.folderId = saved.id;
+        renderSaveModalFolders();
+      } else if (!fmEditId) {
+        libFilter = saved.id;
+        renderLibFolderStrip();
+        await loadLibSessions();
+      }
+      toast(fmEditId ? 'پوشه به‌روزرسانی شد' : `پوشه «${saved.name}» ساخته شد`);
+    } catch (e) { alert(e); }
+  }
+
+  async function deleteFolderFromModal(deleteFiles) {
+    if (!fmEditId) return;
+    const msg = deleteFiles
+      ? 'تمام فایل‌های داخل این پوشه برای همیشه پاک می‌شوند. مطمئنید؟'
+      : 'پوشه حذف شده و جلسات آن به «عمومی» منتقل می‌شوند. ادامه؟';
+    if (!confirm(msg)) return;
+    try {
+      await invoke('lib_delete_folder', { id: fmEditId, deleteFiles });
+      closeModal('folderModal');
+      if (libFilter === fmEditId) libFilter = '__all__';
+      await refreshLibrary();
+      toast('پوشه حذف شد');
+    } catch (e) { alert(e); }
+  }
+
+  // ===== Neobrutalism Save Modal (Live & File) =====
+  async function openSaveModalFromLive() {
+    const txt = document.getElementById('liveTranscript').value;
+    if (!txt.trim()) { toast('متنی برای ذخیره وجود ندارد'); return; }
+    const now = new Date();
+    const stamp = now.toLocaleDateString('fa-IR') + ' ' + now.toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' });
+    openSaveModal({
+      title: `جلسه زنده ${stamp}`,
+      transcript: txt,
+      srt: '',
+      source: 'live',
+      lang: liveLang,
+      durationSec: 0,
+      folderId: document.getElementById('liveTargetFolder').value || ''
+    });
+  }
+
+  async function openSaveModalFromFile() {
+    const txt = document.getElementById('fileTranscript').value;
+    if (!txt.trim()) { toast('متنی برای ذخیره وجود ندارد'); return; }
+    let srt = '';
+    try { srt = await invoke('get_file_srt'); } catch (_) {}
+    const first = selectedFiles[0] ? selectedFiles[0].split(/[/\\]/).pop().replace(/\.[^.]+$/, '') : 'فایل صوتی';
+    openSaveModal({
+      title: first,
+      transcript: txt,
+      srt: srt || '',
+      source: 'file',
+      lang: fileLang,
+      durationSec: lastFileDurSec || 0,
+      folderId: document.getElementById('fileTargetFolder').value || ''
+    });
+  }
+
+  async function openSaveModal(ctx) {
+    saveCtx = ctx;
+    libFolders = await invoke('lib_list_folders');
+    document.getElementById('smTitle').value = ctx.title || '';
+    document.getElementById('smTags').value = '';
+    document.getElementById('smNotes').value = '';
+    const hasSrt = !!(ctx.srt && ctx.srt.trim());
+    document.getElementById('smSrtRow').classList.toggle('hidden', !hasSrt);
+    document.getElementById('smIncludeSrt').checked = hasSrt;
+    document.getElementById('smExtSrtBtn').classList.toggle('hidden', !hasSrt);
+    renderSaveModalFolders();
+    document.getElementById('saveModal').classList.remove('hidden');
+  }
+
+  function renderSaveModalFolders() {
+    const wrap = document.getElementById('smFolderChips');
+    wrap.innerHTML = '';
+    const choices = [{ id: '', label: '📥 عمومی', color: '#6B7280' }];
+    libFolders.forEach(f => choices.push({ id: f.id, label: `${f.icon} ${f.name}`, color: f.color || '#22C55E' }));
+    choices.forEach(c => {
+      const active = (saveCtx?.folderId || '') === c.id;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'folder-pill' + (active ? ' active' : '');
+      if (active) b.style.background = c.color;
+      b.innerHTML = (!active ? `<span class="f-dot" style="background:${c.color}"></span>` : '') + `<span>${escHtml(c.label)}</span>`;
+      b.onclick = () => { if (saveCtx) { saveCtx.folderId = c.id; renderSaveModalFolders(); } };
+      wrap.appendChild(b);
+    });
+  }
+
+  async function confirmSaveToLibrary() {
+    if (!saveCtx) return;
+    const title = document.getElementById('smTitle').value.trim() || saveCtx.title;
+    const tags = document.getElementById('smTags').value.split(/[,،\n]/).map(s => s.trim()).filter(Boolean);
+    const notes = document.getElementById('smNotes').value.trim();
+    const keepSrt = document.getElementById('smIncludeSrt').checked;
+    try {
+      const d = await invoke('lib_save_session', {
+        payload: {
+          folder_id: saveCtx.folderId || '',
+          title,
+          transcript: saveCtx.transcript,
+          srt: keepSrt ? (saveCtx.srt || '') : '',
+          source: saveCtx.source || 'manual',
+          lang: saveCtx.lang || 'fa',
+          duration_sec: saveCtx.durationSec || 0,
+          tags,
+          notes
+        }
+      });
+      closeModal('saveModal');
+      await refreshLibrary();
+      toast(`در کتابخانه («${d.folder_name}») ذخیره شد`);
+    } catch (e) { alert(e); }
+  }
+
+  async function confirmSaveExternal(kind) {
+    if (!saveCtx) return;
+    const stem = (document.getElementById('smTitle').value.trim() || saveCtx.title || 'green-voice').replace(/\.[^.]+$/, '');
+    const content = kind === 'srt' ? saveCtx.srt : saveCtx.transcript;
+    const ok = await invoke('save_text_dialog', { defaultName: `${stem}.${kind}`, content });
+    if (ok) {
+      closeModal('saveModal');
+      toast('فایل در مسیر دلخواه ذخیره شد');
+    }
+  }
+
+  // =========================================================================
+  // Initialization & Native Drag-Drop
+  // =========================================================================
+  async function initApp() {
+    try { palettes = await invoke('get_themes'); } catch (_) { palettes = []; }
     try {
       const info = await invoke('get_platform_info');
       if (info && info.os === 'macos') {
@@ -1056,6 +1929,7 @@
     document.getElementById('threshValLabel').textContent = th.toFixed(2);
 
     populateProfileSelects();
+    await refreshLibrary();
     refreshDictationLog();
     refreshModels();
     refreshArchive();
@@ -1114,10 +1988,7 @@
     }
   }
   async function resetHudPos() {
-    if (appCfg) {
-      appCfg.hud_x = null;
-      appCfg.hud_y = null;
-    }
+    if (appCfg) { appCfg.hud_x = null; appCfg.hud_y = null; }
     await invoke('reset_hud_pos');
     toast('مکان پاپ‌آپ بازنشانی شد');
   }
@@ -1134,6 +2005,7 @@
       document.getElementById('cfgOutputDir').value = picked;
       await persistConfig();
       refreshArchive();
+      refreshLibrary();
     }
   }
 
@@ -1196,8 +2068,7 @@
   }
   window.addEventListener('keydown', async (e) => {
     if (!recordingHk) return;
-    e.preventDefault();
-    e.stopPropagation();
+    e.preventDefault(); e.stopPropagation();
     if (e.code === 'Escape') { await stopHotkeyRecord(false); return; }
     if (['ControlLeft','ControlRight','AltLeft','AltRight','ShiftLeft','ShiftRight','MetaLeft','MetaRight'].includes(e.code)) return;
     const mainKey = codeToKeyName(e.code);
@@ -1208,10 +2079,7 @@
     if (e.shiftKey) mods.push('shift');
     if (e.metaKey) mods.push('win');
     const isFn = /^f([1-9]|1[0-2])$/.test(mainKey) || mainKey === 'insert' || mainKey === 'pause';
-    if (!mods.length && !isFn) {
-      toast('برای کلیدهای عادی حداقل یک کلید Ctrl / Alt / Shift هم نگه دارید');
-      return;
-    }
+    if (!mods.length && !isFn) { toast('برای کلیدهای عادی حداقل یک کلید Ctrl / Alt / Shift هم نگه دارید'); return; }
     const combo = [...mods, mainKey].join('+');
     document.getElementById('cfgHotkey').value = combo;
     await stopHotkeyRecord(true);
@@ -1256,7 +2124,8 @@
           para: document.getElementById('livePara').checked,
           diarize: document.getElementById('liveDiarize').checked,
           profile: document.getElementById('liveProfileSelect').value,
-          extra_words: document.getElementById('liveExtraWords').value
+          extra_words: document.getElementById('liveExtraWords').value,
+          target_folder_id: document.getElementById('liveTargetFolder').value || ''
         }
       });
     } catch (e) { alert(e); }
@@ -1268,13 +2137,6 @@
     document.getElementById('livePartial').textContent = 'پاک شد.';
     liveOffset = 0;
     updateCounts();
-  }
-  async function saveLiveToArchive() {
-    try {
-      await invoke('save_live_archive');
-      toast('در آرشیو ذخیره شد');
-      refreshArchive();
-    } catch (e) { alert(e); }
   }
 
   // ===== Files & Video =====
@@ -1302,7 +2164,7 @@
   async function startFileJob() {
     if (!selectedFiles.length) { alert('ابتدا فایل انتخاب کنید یا به داخل کادر بکشید.'); return; }
     document.getElementById('fileTranscript').value = '';
-    fileOffset = 0; lastSavedPath = '';
+    fileOffset = 0; lastSavedPath = ''; lastFileDurSec = 0;
     document.getElementById('openSavedBtn').disabled = true;
     document.getElementById('exportSrtBtn').disabled = true;
     updateCounts();
@@ -1316,7 +2178,8 @@
           srt: document.getElementById('fileSrt').checked,
           diarize: document.getElementById('fileDiarize').checked,
           profile: document.getElementById('fileProfileSelect').value,
-          extra_words: document.getElementById('fileExtraWords').value
+          extra_words: document.getElementById('fileExtraWords').value,
+          target_folder_id: document.getElementById('fileTargetFolder').value || ''
         }
       });
     } catch (e) { alert(e); }
@@ -1429,6 +2292,7 @@
   }
 
   let prevDictCount = 0;
+  let prevFileRunning = false;
   setInterval(async () => {
     try {
       const st = await invoke('get_state', { liveSince: liveOffset, fileSince: fileOffset });
@@ -1515,6 +2379,7 @@
         if (atEnd) ta.scrollTop = ta.scrollHeight;
         updateCounts();
       }
+      if (fl.dur_sec > 0) lastFileDurSec = fl.dur_sec;
       document.getElementById('exportSrtBtn').disabled = !fl.has_srt;
       const pct = Math.min(100, Math.max(0, fl.progress || 0));
       const fbar = document.getElementById('fileBarFill');
@@ -1530,6 +2395,10 @@
         document.getElementById('savedPathLabel').textContent = 'ذخیره شد: ' + fl.saved_path;
         document.getElementById('openSavedBtn').disabled = false;
       }
+      if (prevFileRunning && !fl.running && fl.done) {
+        refreshLibrary();
+      }
+      prevFileRunning = !!fl.running;
     } catch (_) {}
   }, 240);
 

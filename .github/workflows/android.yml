@@ -121,4 +121,10 @@ jobs:
               --title "Green Voice ${TARGET_TAG} (All-in-One Offline)" \
               --notes "All-in-One Offline release for Windows, macOS, and Android. Created by Javad · https://t.me/GreenTunnel" || true
           fi
-          gh release upload "$TARGET_TAG" "$APK" --clobber
+          for attempt in 1 2 3 4; do
+            if gh release upload "$TARGET_TAG" "$APK" --clobber; then
+              break
+            fi
+            echo "Retry APK upload ($attempt)..."
+            sleep 6
+          done

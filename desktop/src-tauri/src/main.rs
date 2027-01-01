@@ -203,6 +203,20 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            engine_app::lib_list_folders,
+            engine_app::lib_create_folder,
+            engine_app::lib_update_folder,
+            engine_app::lib_delete_folder,
+            engine_app::lib_list_sessions,
+            engine_app::lib_get_session,
+            engine_app::lib_save_session,
+            engine_app::lib_update_session,
+            engine_app::lib_move_session,
+            engine_app::lib_delete_session,
+            engine_app::lib_rename_speakers,
+            engine_app::lib_search,
+            engine_app::lib_merge_sessions,
+            engine_app::lib_open_root,
             engine_app::get_themes,
             engine_app::get_platform_info,
             engine_app::open_macos_privacy_settings,
