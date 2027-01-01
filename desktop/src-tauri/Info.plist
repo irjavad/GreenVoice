@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Green Voice needs microphone access for 100% offline speech-to-text, live studio, and system-wide dictation.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Green Voice needs system audio capture access to transcribe online classes, meetings, and videos in Live Studio.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Green Voice uses accessibility and keyboard events to type dictated text into other apps.</string>
+</dict>
+</plist>

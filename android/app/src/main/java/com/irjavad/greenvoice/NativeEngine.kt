@@ -34,4 +34,39 @@ object NativeEngine {
     external fun nativeCancelFileJob()
     external fun nativeGetFileStateDelta(sinceBytes: Int): String
     external fun nativeGetFileSrt(): String
+
+    // Built-in Offline Library & Folders (v4.4)
+    external fun nativeLibInit(libraryDir: String): String
+    external fun nativeLibListFolders(): String
+    external fun nativeLibCreateFolder(name: String, icon: String, color: String, hotwordsExtra: String): String
+    external fun nativeLibUpdateFolder(id: String, name: String, icon: String, color: String, hotwordsExtra: String): String
+    external fun nativeLibDeleteFolder(id: String, deleteFiles: Boolean): String
+    external fun nativeLibListSessions(folderFilter: String): String
+    external fun nativeLibGetSession(id: String): String
+    external fun nativeLibSaveSession(
+        folderId: String,
+        title: String,
+        transcript: String,
+        srt: String,
+        source: String,
+        lang: String,
+        durationSec: Float,
+        tagsCsv: String,
+        notes: String
+    ): String
+    external fun nativeLibUpdateSession(
+        id: String,
+        title: String,
+        transcript: String,
+        srt: String,
+        updateSrt: Boolean,
+        tagsCsv: String,
+        notes: String,
+        pinned: Boolean
+    ): String
+    external fun nativeLibMoveSession(id: String, targetFolderId: String): String
+    external fun nativeLibDeleteSession(id: String): String
+    external fun nativeLibRenameSpeakers(id: String, mappingJson: String): String
+    external fun nativeLibSearch(query: String): String
+    external fun nativeLibMergeSessions(idsJson: String, format: String): String
 }

@@ -2,6 +2,7 @@ pub mod config;
 pub mod decode;
 pub mod diarize;
 pub mod engine;
+pub mod library;
 pub mod models;
 pub mod themes;
 

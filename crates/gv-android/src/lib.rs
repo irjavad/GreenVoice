@@ -1,6 +1,7 @@
 use gv_core::decode;
 use gv_core::diarize::Diarizer;
 use gv_core::engine::{self, ModelPool};
+use gv_core::library::{self, SaveSessionInput, UpdateSessionInput};
 use gv_core::models;
 use gv_core::tinyasr;
 use jni::objects::{JClass, JFloatArray, JString};
@@ -39,6 +40,7 @@ struct FileJobState {
 
 struct AndroidRuntime {
     models_dir: Mutex<PathBuf>,
+    library_dir: Mutex<PathBuf>,
     pool: Arc<ModelPool>,
     live_tx: Mutex<Option<Sender<LiveCmd>>>,
     file_state: Arc<Mutex<FileJobState>>,
@@ -50,6 +52,7 @@ static RUNTIME: OnceLock<AndroidRuntime> = OnceLock::new();
 fn rt() -> &'static AndroidRuntime {
     RUNTIME.get_or_init(|| AndroidRuntime {
         models_dir: Mutex::new(PathBuf::new()),
+        library_dir: Mutex::new(PathBuf::new()),
         pool: Arc::new(ModelPool::default()),
         live_tx: Mutex::new(None),
         file_state: Arc::new(Mutex::new(FileJobState::default())),
@@ -674,4 +677,265 @@ pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeGetFileSrt
 ) -> jstring {
     let st = rt().file_state.lock().unwrap();
     to_jstring(&env, &st.srt)
+}
+// ================= Library & Folders JNI Bridge =================
+fn ok_json<T: serde::Serialize>(val: &T) -> String {
+    serde_json::json!({ "ok": true, "data": val }).to_string()
+}
+
+fn err_json(msg: &str) -> String {
+    serde_json::json!({ "ok": false, "error": msg }).to_string()
+}
+
+fn lib_root() -> PathBuf {
+    rt().library_dir.lock().unwrap().clone()
+}
+
+fn split_csv_tags(csv: &str) -> Vec<String> {
+    csv.split([',', '،', '\n'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibInit<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    library_dir: JString<'local>,
+) -> jstring {
+    let dir = PathBuf::from(jstr_to_string(&mut env, &library_dir));
+    let _ = fs::create_dir_all(&dir);
+    *rt().library_dir.lock().unwrap() = dir.clone();
+    let folders = library::list_folders(&dir);
+    to_jstring(&env, &ok_json(&folders))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibListFolders<'local>(
+    env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+) -> jstring {
+    let folders = library::list_folders(&lib_root());
+    to_jstring(&env, &ok_json(&folders))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibCreateFolder<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    name: JString<'local>,
+    icon: JString<'local>,
+    color: JString<'local>,
+    hotwords_extra: JString<'local>,
+) -> jstring {
+    let n = jstr_to_string(&mut env, &name);
+    let ic = jstr_to_string(&mut env, &icon);
+    let col = jstr_to_string(&mut env, &color);
+    let hw = jstr_to_string(&mut env, &hotwords_extra);
+    let res = match library::create_folder(&lib_root(), &n, &ic, &col, "", &hw) {
+        Ok(f) => ok_json(&f),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibUpdateFolder<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+    name: JString<'local>,
+    icon: JString<'local>,
+    color: JString<'local>,
+    hotwords_extra: JString<'local>,
+) -> jstring {
+    let fid = jstr_to_string(&mut env, &id);
+    let n = jstr_to_string(&mut env, &name);
+    let ic = jstr_to_string(&mut env, &icon);
+    let col = jstr_to_string(&mut env, &color);
+    let hw = jstr_to_string(&mut env, &hotwords_extra);
+    let res = match library::update_folder(&lib_root(), &fid, &n, &ic, &col, "", &hw) {
+        Ok(f) => ok_json(&f),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibDeleteFolder<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+    delete_files: jboolean,
+) -> jstring {
+    let fid = jstr_to_string(&mut env, &id);
+    let res = match library::delete_folder(&lib_root(), &fid, delete_files != 0) {
+        Ok(()) => ok_json(&true),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibListSessions<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    folder_filter: JString<'local>,
+) -> jstring {
+    let filt = jstr_to_string(&mut env, &folder_filter);
+    let opt = if filt == "__all__" { None } else { Some(filt.as_str()) };
+    let list = library::list_sessions(&lib_root(), opt);
+    to_jstring(&env, &ok_json(&list))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibGetSession<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+) -> jstring {
+    let sid = jstr_to_string(&mut env, &id);
+    let res = match library::get_session(&lib_root(), &sid) {
+        Ok(d) => ok_json(&d),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibSaveSession<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    folder_id: JString<'local>,
+    title: JString<'local>,
+    transcript: JString<'local>,
+    srt: JString<'local>,
+    source: JString<'local>,
+    lang: JString<'local>,
+    duration_sec: jfloat,
+    tags_csv: JString<'local>,
+    notes: JString<'local>,
+) -> jstring {
+    let input = SaveSessionInput {
+        folder_id: jstr_to_string(&mut env, &folder_id),
+        title: jstr_to_string(&mut env, &title),
+        transcript: jstr_to_string(&mut env, &transcript),
+        srt: jstr_to_string(&mut env, &srt),
+        source: jstr_to_string(&mut env, &source),
+        lang: jstr_to_string(&mut env, &lang),
+        duration_sec: duration_sec as f64,
+        tags: split_csv_tags(&jstr_to_string(&mut env, &tags_csv)),
+        notes: jstr_to_string(&mut env, &notes),
+    };
+    let res = match library::save_session(&lib_root(), input) {
+        Ok(d) => ok_json(&d),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibUpdateSession<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+    title: JString<'local>,
+    transcript: JString<'local>,
+    srt: JString<'local>,
+    update_srt: jboolean,
+    tags_csv: JString<'local>,
+    notes: JString<'local>,
+    pinned: jboolean,
+) -> jstring {
+    let srt_val = jstr_to_string(&mut env, &srt);
+    let input = UpdateSessionInput {
+        id: jstr_to_string(&mut env, &id),
+        title: jstr_to_string(&mut env, &title),
+        transcript: jstr_to_string(&mut env, &transcript),
+        srt: if update_srt != 0 { Some(srt_val) } else { None },
+        tags: split_csv_tags(&jstr_to_string(&mut env, &tags_csv)),
+        notes: jstr_to_string(&mut env, &notes),
+        pinned: pinned != 0,
+    };
+    let res = match library::update_session(&lib_root(), input) {
+        Ok(d) => ok_json(&d),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibMoveSession<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+    target_folder_id: JString<'local>,
+) -> jstring {
+    let sid = jstr_to_string(&mut env, &id);
+    let tfid = jstr_to_string(&mut env, &target_folder_id);
+    let res = match library::move_session(&lib_root(), &sid, &tfid) {
+        Ok(v) => ok_json(&v),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibDeleteSession<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+) -> jstring {
+    let sid = jstr_to_string(&mut env, &id);
+    let res = match library::delete_session(&lib_root(), &sid) {
+        Ok(()) => ok_json(&true),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibRenameSpeakers<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    id: JString<'local>,
+    mapping_json: JString<'local>,
+) -> jstring {
+    let sid = jstr_to_string(&mut env, &id);
+    let raw_map = jstr_to_string(&mut env, &mapping_json);
+    let pairs: Vec<(String, String)> = serde_json::from_str(&raw_map).unwrap_or_default();
+    let res = match library::rename_speakers(&lib_root(), &sid, &pairs) {
+        Ok(d) => ok_json(&d),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibSearch<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    query: JString<'local>,
+) -> jstring {
+    let q = jstr_to_string(&mut env, &query);
+    let hits = library::search_sessions(&lib_root(), &q);
+    to_jstring(&env, &ok_json(&hits))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_irjavad_greenvoice_NativeEngine_nativeLibMergeSessions<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    ids_json: JString<'local>,
+    format: JString<'local>,
+) -> jstring {
+    let raw_ids = jstr_to_string(&mut env, &ids_json);
+    let fmt = jstr_to_string(&mut env, &format);
+    let ids: Vec<String> = serde_json::from_str(&raw_ids).unwrap_or_default();
+    let res = match library::merge_sessions(&lib_root(), &ids, &fmt) {
+        Ok(text) => ok_json(&text),
+        Err(e) => err_json(&e),
+    };
+    to_jstring(&env, &res)
 }
